@@ -51,7 +51,6 @@ export function loadSfx(): void {
     loadClip(`sfx/${name}.opus`).then((c) => { clips.set(name, c); }, (e: unknown) => console.warn(`sfx ${name}: ${String(e)}`));
   }
   SCALE.forEach((f, i) => {
-    for (const octave of [0, 1]) renderPluck(i + octave * SCALE.length, f * (octave + 1)).catch((e: unknown) => console.warn(`audio: ${String(e)}`));
   });
 }
 
@@ -102,7 +101,17 @@ export function setSuspended(on: boolean): void {
 }
 
 /** Each frame once the mixer runs: the two loops (in separate frames), then the plucks' beats by mixer time. */
+let __bedsStarted = false;
+function startBeds(): void {
+  if (__bedsStarted) return;
+  __bedsStarted = true;
+  void (async () => {
+      for (const octave of [0, 1]) renderPluck(i + octave * SCALE.length, f * (octave + 1)).catch((e: unknown) => console.warn(`audio: ${String(e)}`));
+  })();
+}
+
 export function update(): void {
+  startBeds();
   if (context.state !== "running" || suspended) return;
   try {
     const amb = clips.get(AMBIENCE), mus = clips.get(MUSIC);

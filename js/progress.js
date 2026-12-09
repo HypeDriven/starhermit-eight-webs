@@ -6,7 +6,35 @@
 
 /** A fresh progress document (ui.js's default). */
 export function freshProgress() {
-  return { v: 1, journey: {}, lessonsDone: {}, achievements: {}, websCleared: 0, daysPlayed: [], bests: {}, mastery: {} };
+  return {
+    v: 1, journey: {}, lessonsDone: {}, achievements: {}, websCleared: 0, daysPlayed: [], bests: {}, mastery: {},
+    stats: {},    // per thread count ("1".."4"): see recordStats
+    crowns: {},   // UTC day -> true for each day a daily round was won
+    goals: {},    // UTC day -> [bool, bool, bool], the day's three goals met
+    tasks: {},    // UTC day -> { taskId: true } for each cleared daily task
+    practice: {}, // the Practice deal options (shuffle, winRate, free)
+  };
+}
+
+/** The per-thread record: games, wins, best and total winning time, total winning score, win streaks. */
+export function freshStat() {
+  return { played: 0, won: 0, bestMs: 0, winMs: 0, winScore: 0, streak: 0, bestStreak: 0 };
+}
+
+/** Add one finished round (suits 1..4, status, elapsedMs, score total) to the progress document's stats. */
+export function recordStats(progress, suits, status, elapsedMs, total) {
+  const key = String(suits);
+  const t = { ...freshStat(), ...(progress.stats[key] || {}) };
+  t.played += 1;
+  if (status === 'won') {
+    t.won += 1;
+    t.winMs += elapsedMs;
+    t.winScore += total;
+    t.bestMs = t.bestMs ? Math.min(t.bestMs, elapsedMs) : elapsedMs;
+    t.streak += 1;
+    t.bestStreak = Math.max(t.bestStreak, t.streak);
+  } else t.streak = 0;
+  progress.stats[key] = t;
 }
 
 /** A stored document as progress (missing fields filled), or null when it is not a v1 progress document. */

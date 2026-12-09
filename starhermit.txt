@@ -12,8 +12,8 @@ cover=cover.jpg
 launch=index.html
 engine.api=1
 engine.entry=native/main.ts
-engine.version=1.55.0
-engine.minor=55
+engine.version=1.59.0
+engine.minor=59
 engine.pipelines=async
 engine.capabilities=platform,storage,clipboard
 engine.ray_tracing=auto
@@ -22,7 +22,7 @@ engine.textures.compress=bc
 # Keyboard controls (players rebind keys and pads in the runtime's Options).
 # The table is also played with the pointer or touch: tap a face-up card to
 # lift its run, tap a destination column (or drag the run there), tap the
-# stock to deal; the tray has Undo, Hint and Deal, the top bar the pause menu.
+# stock to deal; the tray has Undo, Redo, Hint and Deal, the top bar the pause menu.
 control.left=ArrowLeft | Move focus left
 control.right=ArrowRight | Move focus right
 control.up=ArrowUp | Move focus up
@@ -31,13 +31,14 @@ control.confirm=Enter+Space | Lift / drop
 control.deal=KeyD | Deal
 control.hint=KeyH | Hint
 control.undo=KeyU | Undo
+control.redo=KeyR | Redo
 control.pause=Escape | Cancel / pause
 engine.group.left=Card focus
 engine.group.confirm=Round
 
 # Gamepad defaults (the browser build's pad mapping, with pads for the tray's
 # actions): D-pad or left stick moves focus, A lifts or drops, B sets a run
-# down or pauses, Start pauses, X deals, Y hints, LB undoes.
+# down or pauses, Start pauses, X deals, Y hints, LB undoes, RB redoes.
 engine.gamepad.left=DpadLeft+LeftStickLeft
 engine.gamepad.right=DpadRight+LeftStickRight
 engine.gamepad.up=DpadUp+LeftStickUp
@@ -46,6 +47,7 @@ engine.gamepad.confirm=South
 engine.gamepad.deal=West
 engine.gamepad.hint=North
 engine.gamepad.undo=LeftShoulder
+engine.gamepad.redo=RightShoulder
 engine.gamepad.pause=East+Start
 
 # Game language (saved per player); Automatic follows the account/device.

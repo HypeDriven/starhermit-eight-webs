@@ -3,7 +3,7 @@
 
 import {
   createStream, hashSeed, createGame, applyCommand, listLegalMoves, getHint,
-  canDeal, hashState, card, RULES_VERSION, COLUMN_COUNT, WEB_COUNT,
+  canDeal, hashState, card, threadCopies, RULES_VERSION, COLUMN_COUNT, RUN_LENGTH, WEB_COUNT,
 } from './rules.js';
 
 export const CONTENT_VERSION = 1;
@@ -89,6 +89,14 @@ export function makeDef(partial) {
     title: partial.title || 'Untitled',
     assists: partial.assists ?? { hints: true, undo: true },
     ranked: partial.ranked ?? false,
+    // How the cards were dealt: an explicit winning deck, or the key the open deck is shuffled by.
+    revealPoints: true,
+    deck: partial.deck || null,
+    deckKey: partial.deckKey || null,
+    unrestrictedDeal: !!partial.unrestrictedDeal,
+    deal: partial.deal || null,          // { shuffle, winning } shown on the setup cards and results
+    dailyDate: partial.dailyDate || null, // UTC day (YYYY-MM-DD) of a daily round
+    dailyTask: partial.dailyTask || null, // task id of a daily task round
   };
 }
 
@@ -272,8 +280,69 @@ export function dailyForDate(date) {
       useClock ? ['time-limit'] : []),
     par: { moves: suits === 1 ? 160 : suits === 2 ? 220 : 320, timeMs: 1200000 },
     assists: { hints: false, undo: true }, ranked: true,
-    goals: { type: 'clear-webs', daily: iso },
+    goals: { type: 'clear-webs', daily: iso }, dailyDate: iso,
   });
+}
+
+// ---------------------------------------------------------------------------
+// Daily tasks — five rulesets on the day's seed, and three goals per day
+// ---------------------------------------------------------------------------
+
+export const DAILY_TASKS = [
+  { id: 'one', name: 'One Thread', note: "The day's deal on one thread." },
+  { id: 'two', name: 'Two Threads', note: "The day's deal on two threads." },
+  { id: 'four', name: 'Four Threads', note: "The day's deal on four threads." },
+  { id: 'clock', name: 'Against the Clock', note: 'One thread against a clock.' },
+  { id: 'diet', name: 'Move Diet', note: 'Two threads in a capped number of moves.' },
+];
+
+export function dailyTaskDef(date, taskId) {
+  const iso = date.toISOString().slice(0, 10);
+  const task = DAILY_TASKS.find((t) => t.id === taskId) || DAILY_TASKS[0];
+  const stream = createStream(`daily-task:${iso}:${task.id}`);
+  const suits = { one: 1, two: 2, four: 4, clock: 1, diet: 2 }[task.id];
+  const minutes = 8 + stream.int(0, 4);
+  const cap = 280 + 10 * stream.int(0, 4);
+  const limits = task.id === 'clock' ? { timeMs: minutes * 60000 } : task.id === 'diet' ? { moves: cap } : {};
+  return makeDef({
+    id: `daily-${iso}:${task.id}`, seed: `daily-${iso}`, title: `Daily — ${iso}`, mode: 'daily',
+    theme: THEMES[createStream(`daily-params:${iso}`).int(0, THEMES.length - 1)].id, suits, limits,
+    mechanics: ['move-runs', 'stock-deals'].concat(limits.timeMs ? ['time-limit'] : limits.moves ? ['move-limit'] : []),
+    par: { moves: suits === 1 ? 160 : suits === 2 ? 220 : 320, timeMs: 1200000 },
+    assists: { hints: false, undo: true }, ranked: false,
+    goals: { type: 'clear-webs', note: task.note, daily: iso }, dailyDate: iso, dailyTask: task.id,
+  });
+}
+
+// The day's three goals, judged on the day's own Daily round: a web count, a move cap and a clear without undo.
+export function dailyGoals(iso) {
+  const stream = createStream(`daily-goals:${iso}`);
+  const suits = dailyForDate(new Date(`${iso}T12:00:00Z`)).suits;
+  const par = suits === 1 ? 160 : suits === 2 ? 220 : 320;
+  return [
+    { id: 'webs', n: stream.int(3, 6) },
+    { id: 'moves', n: Math.round(par * 1.25 / 10) * 10 + 10 * stream.int(-1, 1) },
+    { id: 'clean', n: 0 },
+  ];
+}
+
+/** Which of the day's goals a finished Daily round met (same order as dailyGoals). */
+export function dailyGoalsMet(iso, result) {
+  const won = result.status === 'won';
+  return dailyGoals(iso).map((g) =>
+    g.id === 'webs' ? result.foundations >= g.n
+      : g.id === 'moves' ? won && result.moves <= g.n
+        : won && result.undos === 0);
+}
+
+// A month's crowned days (days with a won daily round) and its trophy.
+export function monthTrophy(crowns, year, month) {
+  const days = new Date(Date.UTC(year, month + 1, 0)).getUTCDate();
+  const prefix = `${year}-${String(month + 1).padStart(2, '0')}-`;
+  let count = 0;
+  for (let d = 1; d <= days; d++) if (crowns[`${prefix}${String(d).padStart(2, '0')}`]) count++;
+  const tier = count >= days ? 'gold' : count >= 14 ? 'silver' : count >= 7 ? 'bronze' : null;
+  return { count, days, tier };
 }
 
 // ---------------------------------------------------------------------------
@@ -281,18 +350,20 @@ export function dailyForDate(date) {
 // ---------------------------------------------------------------------------
 
 export const PRACTICE_DIFFICULTIES = [
-  { id: 'single', name: 'Single Thread', suits: 1, note: 'One thread. The classic relax.' },
-  { id: 'twin', name: 'Twin Threads', suits: 2, note: 'Two threads. A real tangle.' },
-  { id: 'full', name: 'Full Loom', suits: 4, note: 'Four threads. The grand weave.' },
+  { id: 'single', name: 'Single Thread', suits: 1, parMoves: 160, note: 'One thread. The classic relax.' },
+  { id: 'twin', name: 'Twin Threads', suits: 2, parMoves: 220, note: 'Two threads. A real tangle.' },
+  { id: 'three', name: 'Three Threads', suits: 3, parMoves: 270 },
+  { id: 'full', name: 'Full Loom', suits: 4, parMoves: 320, note: 'Four threads. The grand weave.' },
 ];
 
-export function practiceDef(difficultyId, seed = `practice-${Date.now()}`) {
+export function practiceDef(difficultyId, seed = `practice-${Date.now()}`, deal = {}) {
   const d = PRACTICE_DIFFICULTIES.find((x) => x.id === difficultyId) || PRACTICE_DIFFICULTIES[0];
   return makeDef({
+    ...deal,
     id: `${d.id}:${seed}`, seed, title: `Practice — ${d.name}`, mode: 'practice',
     theme: 'shadowbox', suits: d.suits,
     mechanics: ['move-runs', 'stock-deals'],
-    par: { moves: d.suits === 1 ? 160 : d.suits === 2 ? 220 : 320, timeMs: 1500000 },
+    par: { moves: d.parMoves, timeMs: 1500000 },
     assists: { hints: true, undo: true }, ranked: false,
     goals: { type: 'clear-webs', note: d.note },
   });
@@ -464,9 +535,13 @@ function checkStructure(state, def, report) {
       seen.set(key, (seen.get(key) || 0) + 1);
     }
   }
-  const copies = 8 / state.suits;
-  for (const [key, n] of seen) {
-    if (n !== copies) report.errors.push(`card ${key} appears ${n} times (want ${copies})`);
+  for (let suit = 0; suit < state.suits; suit++) {
+    const copies = threadCopies(state.suits, suit);
+    for (let rank = 1; rank <= RUN_LENGTH; rank++) {
+      const key = `${rank}:${suit}`;
+      const count = seen.get(key) ?? 0;
+      if (count !== copies) report.errors.push(`card ${key} appears ${count} times (want ${copies})`);
+    }
   }
 }
 

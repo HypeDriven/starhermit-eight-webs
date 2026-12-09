@@ -132,8 +132,16 @@
       }
     },
     ".caption": {
+      "background": "$panel",
+      "radius": 8,
+      "padding": {
+        "top": 2,
+        "end": 8,
+        "bottom": 2,
+        "start": 8
+      },
       "text": {
-        "color": "$ink-soft",
+        "color": "$ink",
         "size": 12.8
       }
     },

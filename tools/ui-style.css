@@ -54,7 +54,7 @@
 .legend { color: var(--ink); font-size: 16px; font-weight: 600; }
 .dt { color: var(--ink-soft); font-size: 16px; }
 .dd { color: var(--ink); font-size: 16px; font-weight: 600; }
-.caption { color: var(--ink-soft); font-size: 12.8px; }
+.caption { color: var(--ink); background: var(--panel); border-radius: 8px; padding: 2px 8px; font-size: 12.8px; }
 .countdown { color: var(--accent); font-size: 144px; font-weight: 800; }
 .score-row-text { color: var(--ink); font-size: 13.6px; }
 

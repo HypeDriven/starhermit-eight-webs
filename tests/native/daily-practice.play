@@ -1,0 +1,46 @@
+# The Daily hub (goals, tasks, calendar), Practice's deal options, a winning deal with Deal, Undo and Redo, and the statistics.
+until 300 Eight Webs
+click =▶ Play
+until 90 Choose a mode
+click =Daily
+until 90 Goals
+expect =Goals
+expect =Tasks
+click =← Back
+until 90 Choose a mode
+click =Practice
+until 90 Deal options
+expect =Winning deals: Open
+click =Winning deals: Open
+until 60 Winning deals: 25%
+click =Winning deals: 25%
+until 60 Winning deals: 50%
+click =Winning deals: 50%
+until 60 Winning deals: 75%
+click =Winning deals: 75%
+until 60 Winning deals: Always
+click =Shuffle: Medium
+until 60 Shuffle: Hard
+click =Shuffle: Hard
+until 60 Shuffle: Easy
+click =Deal into empty column: Off
+until 60 Deal into empty column: On
+click =Start
+until 900 =Redo
+frames 150
+key KeyD 1
+frames 10
+key KeyU 1
+frames 10
+key KeyR 1
+frames 10
+expect =Redo
+key Escape 1
+until 60 Leave to title
+click =Leave to title
+until 60 Eight Webs
+click =▶ Play
+until 90 Choose a mode
+click =Scores
+until 60 Statistics by thread count
+expect =Statistics by thread count

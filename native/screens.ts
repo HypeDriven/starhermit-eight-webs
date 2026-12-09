@@ -44,15 +44,16 @@ import { frame, strings } from "starhermit:engine";
 import { bindingLabel, requestRebind } from "starhermit:input";
 import * as draw from "starhermit:draw";
 import * as ui from "starhermit:ui";
-import { ACHIEVEMENTS, CHALLENGES, JOURNEY, LESSONS, PRACTICE_DIFFICULTIES, THEMES, practiceDef } from "../js/content.js";
-import { faceDownCount, rankLabel } from "../js/rules.js";
+import { ACHIEVEMENTS, CHALLENGES, DAILY_TASKS, JOURNEY, LESSONS, PRACTICE_DIFFICULTIES, THEMES, dailyForDate, dailyGoals, dailyTaskDef, monthTrophy, practiceDef } from "../js/content.js";
+import { SHUFFLES, WIN_RATES, dealOptions } from "../js/deals.js";
+import { faceDownCount, rankLabel, topRunLength } from "../js/rules.js";
 import { N, T, currentLocale } from "./i18n.ts";
 import * as platform from "./platform.ts";
 import {
-  STATUS_TEXT, TERMINAL_TEXT, app, cardLabel, clockText, closeModal, copyInvite, defTitle, doDeal, doHint, doUndo, dragged, giveUp,
+  STATUS_TEXT, TERMINAL_TEXT, app, cardLabel, clockText, closeModal, copyInvite, dailyDay, defTitle, doDeal, doHint, doRedo, doUndo, dragged, fmtClock, giveUp,
   goTitle, headline, helpBack, history, layoutTable, leaderboardLine, leaveRound, nextRecommended, objectiveText, openHelp, openModal,
-  options, pointerPress, restartRound, resultsRetry, resultsTitle, resumeRound, resumeSaved, session, show, showPause, signIn, startDaily,
-  startRound, statusLine, suits, tapCard, tapPad, theme, type Def, type Layout as TableLayout, type Rect as BoxRect,
+  openDaily, options, pointerPress, restartRound, resultsRetry, resultsTitle, resumeRound, resumeSaved, session, show, showPause, signIn, startDaily,
+  startPractice, startRound, statusLine, suits, tapCard, tapPad, theme, type Def, type Layout as TableLayout, type Rect as BoxRect,
 } from "./main.ts";
 import { mix } from "./style.ts";
 import { OffscreenCanvas } from "starhermit:canvas";
@@ -132,6 +133,7 @@ function drawScreensImmediate(): void {
     case "lessons": lessonsScreen(L); break;
     case "journey": journeyScreen(L); break;
     case "challenges": challengesScreen(L); break;
+    case "daily": dailyScreen(L); break;
     case "practice": practiceScreen(L); break;
     case "scores": scoresScreen(L); break;
     case "help": helpScreen(L); break;
@@ -158,7 +160,8 @@ function page(key: string, L: Layout, maxW: number, build: (w: number) => void, 
   }
   const avail = Math.max(80, L.lh - footH);
   const h = lastHeight.get(key) ?? 0;
-  const scroll = h > avail;
+  // A column that overflows reports the height it was squeezed into.
+  const scroll = h >= avail - 1;
   ui.place(`page-${key}`, { anchor: "top-start", x: 0, y: 0 }, () => {
     const body = (): void => {
       const r = ui.column(`${key}-col`, () => build(pw - (scroll ? 12 : 0)), { width: pw, spacing: 14.4, align: "center", padding: { top: pad, bottom: footer ? 8 : pad } });
@@ -185,7 +188,7 @@ function titleScreen(L: Layout): void {
     para(T("Weave descending runs of silk thread. Clear all eight webs."), w, "tagline", "tagline", true);
     button({ id: "btn-play", text: T("▶ Play"), style: ["btn-primary", "btn-big"], act: () => show("modes", "mode-0") });
     flow("title-row", [
-      { id: "btn-daily", text: T("Daily Challenge"), act: startDaily },
+      { id: "btn-daily", text: T("Daily Challenge"), act: openDaily },
       { id: "btn-journey", text: T("Journey"), act: () => show("journey", "stage-0") },
       { id: "btn-learn", text: T("Learn"), act: () => show("lessons", "lesson-0") },
       { id: "btn-scores", text: T("Scores"), act: () => show("scores", "btn-back") },
@@ -208,7 +211,7 @@ function modesScreen(L: Layout): void {
   const modes: [string, string, () => void][] = [
     [N("Learn"), N("Five short lessons. One rule at a time."), () => show("lessons", "lesson-0")],
     [N("Journey"), N("Forty authored stages across five webs."), () => show("journey", "stage-0")],
-    [N("Daily"), N("One shared seed per UTC day. Ranked."), startDaily],
+    [N("Daily"), N("One shared seed per UTC day. Ranked."), openDaily],
     [N("Practice"), N("Pick a difficulty. Unrated, free undo."), () => show("practice", "practice-0")],
     [N("Challenge"), N("Move budgets, clocks, restricted tools."), () => show("challenges", "challenge-0")],
     [N("Scores"), N("Your history and the boards."), () => show("scores", "btn-back")],
@@ -290,11 +293,41 @@ function challengesScreen(L: Layout): void {
     setupCard(`challenge-${i}`, def, w, null, false, () => startRound(def));
   }));
 }
+/** Practice's deal options: shuffle strength, how often a deal is winning, and dealing into an empty column. */
+function dealPanel(w: number): void {
+  const progress = platform.progress();
+  const o = dealOptions(progress.practice);
+  const save = (next: Partial<typeof o>): void => { progress.practice = { ...o, ...next }; platform.saveProgress(); };
+  const shuffleName = ({ easy: N("Easy"), medium: N("Medium"), hard: N("Hard") } as Record<string, string>)[o.shuffle] ?? N("Medium");
+  const rateName = o.winRate === 0 ? N("Open") : o.winRate === 100 ? N("Always") : null;
+  const list: Btn[] = [
+    {
+      id: "btn-shuffle", text: T("Shuffle: {value}", { value: T(shuffleName) }),
+      tip: T("How tangled the opening is. Easy opens with the most playable moves."),
+      act: () => save({ shuffle: SHUFFLES[(SHUFFLES.indexOf(o.shuffle) + 1) % SHUFFLES.length] }),
+    },
+    {
+      id: "btn-winrate", text: T("Winning deals: {value}", { value: rateName ? T(rateName) : `${o.winRate}%` }),
+      tip: T("How often a new deal is guaranteed to have a way to clear every web."),
+      act: () => save({ winRate: WIN_RATES[(WIN_RATES.indexOf(o.winRate) + 1) % WIN_RATES.length] }),
+    },
+    {
+      id: "btn-freedeal", text: T("Deal into empty column: {value}", { value: T(o.free ? N("On") : N("Off")) }),
+      tip: T("Lets the next row be dealt even when a column is empty."),
+      act: () => save({ free: !o.free }),
+    },
+  ];
+  ui.column("deal-panel", () => {
+    para(T("Deal options"), w - 30, "strong");
+    flow("deal-options", list, w - 30, "start");
+  }, { style: "setup-card", width: w, spacing: 4 });
+}
 function practiceScreen(L: Layout): void {
   listScreen("practice", L, T("Practice"), (w) => {
+    dealPanel(w);
     PRACTICE_DIFFICULTIES.forEach((d: { id: string }, i: number) => {
       const def = practiceDef(d.id) as Def;
-      setupCard(`practice-${i}`, def, w, null, false, () => startRound(practiceDef(d.id) as Def));
+      setupCard(`practice-${i}`, def, w, null, false, () => startPractice(d.id));
     });
     const bw = buttonWidth(T("Start seeded"), PLAIN);
     ui.row("seed-row", () => {
@@ -302,24 +335,117 @@ function practiceScreen(L: Layout): void {
       button({
         id: "btn-seeded", text: T("Start seeded"), act: () => {
           const diff = PRACTICE_DIFFICULTIES[0] as { id: string };
-          const seed = app.seedText.trim();
-          const def = practiceDef(diff.id, seed || undefined) as Def;
-          def.id = `custom:${seed || def.seed}`;
-          startRound(def);
+          startPractice(diff.id, app.seedText.trim() || undefined, true);
         },
       });
     }, { spacing: 8, align: "center", padding: { top: 13 } });
   });
 }
+const goalText = (g: { id: string; n: number }): string =>
+  g.id === "webs" ? T(N("Clear {n} webs"), { n: g.n }) : g.id === "moves" ? T(N("Win in {n} moves or fewer"), { n: g.n }) : T(N("Win without undo"));
+/** The Daily hub: the day's deal, its three goals, its five tasks and the crown calendar. */
+function dailyScreen(L: Layout): void {
+  const progress = platform.progress();
+  const today = platform.todayUTC();
+  const day = dailyDay();
+  const date = new Date(`${day}T12:00:00Z`);
+  page("daily", L, 640, (w) => {
+    ui.style(__l10nStyle("h1")).id("daily-h").heading(T("Daily"));
+    para(day === today ? T("Today — {day}", { day }) : T("Replaying {day} — unranked", { day }), w, "dim", "daily-day");
+    ui.column("daily-body", () => {
+      const def = dailyForDate(date) as Def;
+      if (day !== today) def.ranked = false;
+      setupCard("daily-start", def, w, progress.crowns[day] ? "👑" : null, false, () => startDaily(day));
+      para(T("Goals"), w, "h2", "daily-goals-h");
+      const met = progress.goals[day] ?? [];
+      dailyGoals(day).forEach((g: { id: string; n: number }, i: number) => para(`${met[i] ? "✓" : "○"} ${goalText(g)}`, w, "body", `daily-goal-${i}`));
+      para(T("Tasks"), w, "h2", "daily-tasks-h");
+      for (const t of DAILY_TASKS as { id: string }[]) {
+        const done = !!progress.tasks[day]?.[t.id];
+        setupCard(`daily-task-${t.id}`, dailyTaskDef(date, t.id) as Def, w, done ? "✓" : null, false, () => startDaily(day, t.id));
+      }
+      calendar(w, today);
+    }, { spacing: 8, width: w });
+  }, backFooter(() => show("modes", "mode-0")), false);
+}
+/** A month of days: a crown on each day a daily round was won; pick a day to play it. */
+function calendar(w: number, today: string): void {
+  const progress = platform.progress();
+  const { y, m } = app.dailyMonth;
+  const locale = currentLocale();
+  const first = new Date(Date.UTC(y, m, 1));
+  const days = new Date(Date.UTC(y, m + 1, 0)).getUTCDate();
+  const todayY = Number(today.slice(0, 4)), todayM = Number(today.slice(5, 7)) - 1;
+  const atStart = y === 2026 && m === 0;
+  const atEnd = y === todayY && m === todayM;
+  const shift = (d: number): void => { const t = new Date(Date.UTC(y, m + d, 1)); app.dailyMonth = { y: t.getUTCFullYear(), m: t.getUTCMonth() }; };
+  para(T("Calendar"), w, "h2", "daily-cal-h");
+  flow("cal-nav", [
+    { id: "cal-prev", text: T("Previous month"), disabled: atStart, act: () => shift(-1) },
+    { id: "cal-next", text: T("Next month"), disabled: atEnd, act: () => shift(1) },
+  ], w);
+  para(first.toLocaleDateString(locale, { month: "long", year: "numeric", timeZone: "UTC" }), w, "strong", "cal-month", true);
+  const gap = 4;
+  const cell = Math.max(44, (w - gap * 6) / 7);
+  const lead = first.getUTCDay();
+  ui.column("cal-grid", () => {
+    ui.row("cal-week", () => {
+      for (let i = 0; i < 7; i++) {
+        const name = new Date(Date.UTC(2023, 0, 1 + i)).toLocaleDateString(locale, { weekday: "narrow", timeZone: "UTC" });
+        ui.id(`cal-wd-${i}`).widget(name, { role: "none", size: { width: cell, height: 20 }, draw: (q) => { draw.text(name, q.x + q.width / 2, q.y + 2, __l10nDrawOptions({ size: 13 * pr().scale, color: theme().ink, align: "center" })); } });
+      }
+    }, { spacing: gap });
+    for (let row = 0; row * 7 - lead < days; row++) {
+      ui.row(`cal-row-${row}`, () => {
+        for (let col = 0; col < 7; col++) {
+          const d = row * 7 + col - lead + 1;
+          if (d < 1 || d > days) { ui.id(`cal-blank-${row}-${col}`).widget("", { role: "none", size: { width: cell, height: 44 }, draw: () => {} }); continue; }
+          const iso = `${y}-${String(m + 1).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
+          button({
+            id: `cal-day-${d}`, text: `${progress.crowns[iso] ? "👑" : ""}${d}`, disabled: iso > today,
+            style: iso === dailyDay() ? ["btn-primary"] : undefined, act: () => { app.dailyDay = iso; },
+          }, cell);
+        }
+      }, { spacing: gap });
+    }
+  }, { spacing: gap, width: w });
+  const trophy = monthTrophy(progress.crowns, y, m) as { count: number; days: number; tier: string | null };
+  para(T("Month trophy — {count} of {days} days cleared", { count: trophy.count, days: trophy.days }), w, "body", "cal-trophy");
+  if (trophy.tier) para(T("🏆 {tier} trophy earned", { tier: T(trophy.tier === "gold" ? N("Gold") : trophy.tier === "silver" ? N("Silver") : N("Bronze")) }), w, "strong", "cal-tier");
+  para(T("Bronze at 7 days, silver at 14, gold for every day."), w, "dim", "cal-rule");
+}
+/** Wins, win rate, best and average time, average winning score and streaks for each thread count. */
+function statsBlock(w: number): void {
+  const progress = platform.progress();
+  ui.column("stats-block", () => {
+    para(T("Statistics by thread count"), w, "h2", "stats-h");
+    for (const n of [1, 2, 3, 4]) {
+      const st = progress.stats[String(n)];
+      ui.column(`stat-${n}`, () => {
+        para(T(n > 1 ? N("{n} threads") : N("{n} thread"), { n }), w - 24, "strong");
+        if (!st || !st.played) { para(T("No rounds yet."), w - 24, "dim"); return; }
+        para(T("{won} of {played} won ({rate}%) · streak {streak} (best {best})", {
+          won: st.won, played: st.played, rate: Math.round(st.won * 100 / st.played), streak: st.streak, best: st.bestStreak,
+        }), w - 24, "score-row-text", `stat-${n}-a`);
+        if (st.won) {
+          para(T("Best time {best} · average time {avg} · average winning score {score}", {
+            best: fmtClock(st.bestMs), avg: fmtClock(Math.round(st.winMs / st.won)), score: Math.round(st.winScore / st.won),
+          }), w - 24, "score-row-text", `stat-${n}-b`);
+        }
+      }, { style: "score-row", width: w });
+    }
+  }, { spacing: 4, width: w });
+}
 function scoresScreen(L: Layout): void {
   page("scores", L, 640, (w) => {
     ui.style(__l10nStyle("h1")).id("scores-h").heading(T("Scores & History"));
+    statsBlock(w);
     ui.column("score-list", () => {
       if (!history.length) para(T("No completed rounds yet."), w);
       for (const [i, r] of history.slice(-10).reverse().entries()) {
         const date = new Date(r.at).toLocaleDateString(currentLocale(), { timeZone: "UTC" });
-        const text = `${date} · ${r.contentId} — ${T(r.status === "won" ? N("Won") : N("Lost"))} · ` + T("score {total} (base {base}, moves {moves}, webs +{webs}, time +{time}, no-undo +{noUndo})", {
-          total: r.score.total, base: r.score.base, moves: r.score.movePenalty, webs: r.score.runs, time: r.score.time, noUndo: r.score.noUndo,
+        const text = `${date} · ${r.title ? defTitle({ title: r.title, dailyTask: r.dailyTask } as Def) : r.contentId} — ${T(r.status === "won" ? N("Won") : N("Lost"))} · ` + T("score {total} · webs {webs} · moves {moves}", {
+          total: r.score.total, webs: r.foundations, moves: r.moves,
         });
         ui.column(`hist-${i}`, () => para(text, w, "score-row-text"), { style: "score-row", width: w });
       }
@@ -345,6 +471,7 @@ function helpScreen(L: Layout): void {
     [T("Controls"), T("Tap or click a card to lift its run, then tap a destination. Keyboard: {move} move focus, {confirm} lifts/drops, {deal} deals, {hint} hints, {undo} undoes, {pause} pauses.", {
       move, confirm: keyLabel("confirm"), deal: keyLabel("deal"), hint: keyLabel("hint"), undo: keyLabel("undo"), pause: keyLabel("pause"),
     })],
+    [T("Redo"), T("Redo plays an undone move again until you make a new move. Key: {redo}.", { redo: keyLabel("redo") })],
     [T("Gamepad"), T("D-pad or left stick moves focus, A lifts or drops, B sets a run down or pauses, X deals, Y hints, LB undoes, Start pauses.")],
   ];
   page("help", L, 860, (w) => {
@@ -395,6 +522,7 @@ function tray(L: Layout): number {
   const assists = session.def?.assists ?? { hints: true, undo: true };
   const list: Btn[] = [
     { id: "btn-undo", text: T("Undo"), disabled: !assists.undo, act: doUndo },
+    { id: "btn-redo", text: T("Redo"), disabled: !session.redoAllowed(), act: doRedo },
     { id: "btn-hint", text: T("Hint"), disabled: !assists.hints, act: doHint },
     { id: "btn-deal", text: T("Deal"), style: ["btn-primary"], disabled: !st || st.stock.length === 0, act: doDeal, ...(st && st.stock.length === 0 ? { tip: T("The stock is empty") } : {}) },
   ];
@@ -415,14 +543,29 @@ function rails(L: Layout, top: number, bottom: number, rw: number): void {
       para(objectiveText(), inner, "rail-text", "objective");
       para(T("{hidden} cards hidden · stock deals left: {deals}", { hidden: faceDownCount(st), deals: st.stock.length }), inner, "rail-dim", "hidden-line");
       const s = st.score;
-      para(T("Score {total}  (base {base} − moves {moves} + webs {webs} + time {time} + no-undo {noUndo})", {
-        total: s.total, base: s.base, moves: -s.movePenalty, webs: s.runs, time: s.time, noUndo: s.noUndo,
-      }), inner, "rail-text", "score-line");
+      para(T("Score {total}", { total: s.total }), inner, "rail-text", "score-line");
+      const longest = Math.max(0, ...st.cols.map((_, c) => topRunLength(st, c) as number));
+      para(T("Longest thread: {n} of 13", { n: longest }), inner, "rail-text", "longest-line");
+      const best = platform.progress().bests[session.def?.id ?? ""];
+      if (best) para(T("Best on this deal: {score}", { score: best }), inner, "rail-dim", "best-line");
       para(T("Moves {moves} · Invalid {invalid}", { moves: `${st.moves}${st.limits.moves ? "/" + st.limits.moves : ""}`, invalid: st.invalid }), inner, "rail-dim", "moves-line");
     }, { spacing: 6.4, width: inner });
   }, { style: "rail-left", width: rw, height: h, spacing: 6.4 }), { width: rw });
   ui.place("rail-right", { anchor: "top-start", x: L.lw - rw, y: top }, () => ui.column("rail-r", () => {
     para(st.status === "active" ? T("Your move") : T(STATUS_TEXT[st.status] || st.status.toUpperCase()), inner, "rail-text", "status-line");
+    // Eight web pips (filled once cleared) and the stock packets left, as a glance at progress.
+    ui.id("rail-pips").widget("", {
+      role: "none", size: { width: inner, height: 64 },
+      draw: (q) => {
+        const k = pr().scale, tt = theme();
+        const d = Math.min(20, (inner - 7 * 6) / 8) * k;
+        for (let i = 0; i < 8; i++) {
+          const x = q.x + i * (d + 6 * k), y = q.y + 4 * k;
+          if (i < st.foundations) { draw.roundRect(x, y, d, d, d / 2, tt.accent); } else { draw.strokeRoundRect(x, y, d, d, d / 2, tt.rule, 2 * k); }
+        }
+        for (let i = 0; i < st.stock.length; i++) draw.roundRect(q.x + i * (14 * k), q.y + 36 * k, 10 * k, 20 * k, 3 * k, tt.rule);
+      },
+    });
   }, { style: "rail-right", width: rw, height: h }), { width: rw });
 }
 
@@ -553,7 +696,7 @@ function board(Lt: TableLayout, x0: number, y0: number, L: Layout): void {
   const fc = app.focusCard;
   const targets = sel ? session.legalTargets() : [];
   const vw = L.lw / 100;
-  const rankSize = Math.max(12, 1.4 * vw), glyphSize = Math.max(14, 2.4 * vw);
+  const rankSize = Math.max(L.phone ? 15 : 12, 1.4 * vw), glyphSize = L.phone ? Math.max(14, Lt.cw * 0.75) : Math.max(14, 2.4 * vw);
   const blocked = !!app.modal || !!app.countdown;
   const at = (id: string, r: BoxRect, build: () => void): void => { ui.place(id, { anchor: "top-start", x: r.x, y: r.y }, build); };
   // A press acts once the whole board is built from this frame's state.
@@ -614,11 +757,14 @@ function board(Lt: TableLayout, x0: number, y0: number, L: Layout): void {
       });
     });
     // Cards.
+    const runs = st.cols.map((_, c) => topRunLength(st, c) as number);
     st.cols.forEach((col, c) => col.forEach((cd, i) => {
       const r = Lt.cols[c]![i]!;
       const lifted = !!sel && sel.from === c && i >= sel.idx;
       const hinted = !!hint && hint.from === c && i >= hint.idx;
       const focused = !!fc && fc.col === c && fc.idx === i;
+      const run = runs[c]!;
+      const inRun = run > 1 && i >= col.length - run;
       at(`card-${c}-${i}`, r, () => {
         const res = ui.id(`card-${c}-${i}`).widget(cardLabel(c, i, st), {
           role: "button", size: { width: r.w, height: r.h }, disabled: !cd.u || blocked,
@@ -633,6 +779,16 @@ function board(Lt: TableLayout, x0: number, y0: number, L: Layout): void {
               draw.text(rankLabel(cd.r), q.x + q.width * 0.07, q.y + 2 * k, __l10nDrawOptions({ size: rankSize * k, weight: "700", color: suit.color }));
               draw.text(suit.glyph, q.x + q.width / 2, q.y + q.height / 2 - glyphSize * 0.62 * k, __l10nDrawOptions({ size: glyphSize * k, color: suit.color, align: "center" }));
             }
+            // A same-thread run reads as one strand, with its length on its last card.
+            if (inRun) {
+              const suit = S[cd.s]!;
+              draw.roundRect(q.x + q.width - 4.5 * k, q.y, 3 * k, q.height, 1.5 * k, suit.color);
+              if (i === col.length - 1 && run >= 3) {
+                const size = Math.max(11, rankSize * 0.85) * k;
+                draw.roundRect(q.x + q.width / 2 - size * 1.1, q.y + q.height - size * 1.7, size * 2.2, size * 1.4, size * 0.7, suit.color);
+                draw.text(String(run), q.x + q.width / 2, q.y + q.height - size * 1.6, __l10nDrawOptions({ size, weight: "700", color: "#ffffff", align: "center" }));
+              }
+            }
             if (lifted) draw.strokeRoundRect(q.x - 3 * k, q.y - 3 * k, q.width + 6 * k, q.height + 6 * k, 10 * k, t.select, 3 * k);
             else if (hinted) dashedRect(q.x - 3 * k, q.y - 3 * k, q.width + 6 * k, q.height + 6 * k, t.accent, 3 * k, 7 * k);
             if (focused && !lifted) draw.strokeRoundRect(q.x - 4 * k, q.y - 4 * k, q.width + 8 * k, q.height + 8 * k, 11 * k, t.select, 3 * k);
@@ -641,6 +797,35 @@ function board(Lt: TableLayout, x0: number, y0: number, L: Layout): void {
         if (res.activated && !dragged && !(options.holdToDrag && pointerPress)) act = () => tapCard(c, i);
       });
     }));
+    // The dragged run follows the pointer.
+    const drag = app.drag;
+    if (drag?.active && sel && sel.from === drag.col) {
+      at("drag-run", { x: 0, y: 0, w: Lt.W, h: Lt.H }, () => ui.widget("", {
+        role: "none", size: { width: Lt.W, height: Lt.H },
+        draw: (q0) => {
+          const k = pr().scale;
+          st.cols[sel.from]!.forEach((cd, i) => {
+            if (i < sel.idx) return;
+            const r = Lt.cols[sel.from]![i]!;
+            const q = { x: q0.x + (r.x + drag.dx) * k, y: q0.y + (r.y + drag.dy) * k, width: r.w * k, height: r.h * k };
+            draw.box(q.x, q.y, q.width, q.height, { radius: 8, shadow: { y: 6, blur: 14, color: "#00000059" } });
+            cardBox(q, true, detailed, hc);
+            const suit = S[cd.s]!;
+            draw.text(rankLabel(cd.r), q.x + q.width * 0.07, q.y + 2 * k, __l10nDrawOptions({ size: rankSize * k, weight: "700", color: suit.color }));
+            draw.text(suit.glyph, q.x + q.width / 2, q.y + q.height / 2 - glyphSize * 0.62 * k, __l10nDrawOptions({ size: glyphSize * k, color: suit.color, align: "center" }));
+            draw.strokeRoundRect(q.x - 3 * k, q.y - 3 * k, q.width + 6 * k, q.height + 6 * k, 10 * k, t.select, 3 * k);
+          });
+        },
+      }));
+    }
+    // The hint's destination column.
+    if (hint && !sel) {
+      const p = Lt.pads[hint.to]!;
+      at("hint-target", p, () => ui.widget("", {
+        role: "none", size: { width: p.w, height: p.h },
+        draw: (q) => { const k = pr().scale; dashedRect(q.x - 2 * k, q.y - 2 * k, q.width + 4 * k, q.height + 4 * k, t.accent, 3 * k, 7 * k); },
+      }));
+    }
     // Legal target highlight while a run is lifted (over the cards, never taking the pointer).
     for (const to of targets) {
       const p = Lt.pads[to]!;
@@ -654,6 +839,15 @@ function board(Lt: TableLayout, x0: number, y0: number, L: Layout): void {
       }));
     }
   }, { width: Lt.W, height: Lt.H }));
+  const step = session.def?.mode === "learn" && session.inRound() ? session.currentLessonStep() : null;
+  if (step) {
+    const w = Math.min(420, Lt.W - 16);
+    const h = lastHeight.get("lesson-step") ?? 60;
+    ui.place("lesson-step", { anchor: "top-start", x: x0 + (Lt.W - w) / 2, y: y0 + Lt.H - h - 8 }, () => {
+      const r = ui.column("lesson-step-in", () => { ui.style(__l10nStyle("toast")).id("lesson-step-text").paragraph(T(step.text), w - 28); }, { width: w, align: "center" });
+      lastHeight.set("lesson-step", r.height / L.sc);
+    });
+  }
   (act as (() => void) | null)?.();
 }
 
@@ -726,12 +920,11 @@ function settingsSection(w: number): void {
     para(T("Volumes, mute, graphics quality, frame rate, language, reduced motion, high contrast and text size are in the StarHermit Options."), inner, "dim");
     flow("set-runtime", [{ id: "btn-options", text: T("Open Options"), act: () => __l10nOptions() }], inner, "start");
     const select = (id: string, label: string, cur: number, items: string[], set: (i: number) => void): void => {
-      ui.row(`${id}-row`, () => {
-        para(T(label), Math.max(80, inner * 0.45), "body");
-        ui.spacer();
-        const next = ui.style(__l10nStyle({ width: Math.min(220, inner * 0.52) })).id(id).select(T(label), cur, items);
+      ui.column(`${id}-row`, () => {
+        para(T(label), inner, "body");
+        const next = ui.style(__l10nStyle({ width: Math.min(260, inner) })).id(id).select(T(label), cur, items);
         if (next !== cur) set(next);
-      }, { width: inner, align: "center", spacing: 10 });
+      }, { width: inner, spacing: 4 });
     };
     const ti = Math.max(0, THEMES.findIndex((x: { id: string }) => x.id === options.theme));
     select("set-theme", N("Theme"), ti, THEMES.map((x: { name: string }) => T(x.name)), (i) => platform.setOption("theme", (THEMES[i] as { id: string }).id));
@@ -757,14 +950,17 @@ function resultsDialog(L: Layout): void {
     if (!L.short) art("results-art", won ? "assets/results-win.webp" : "assets/results-over.webp", w, Math.min(w * 9 / 16, 150), 10, false);
     const s = st.score;
     const rows: [string, string][] = [
-      [N("Base"), String(s.base)], [N("Moves"), String(s.movePenalty)], [N("Webs"), `+${s.runs}`],
+      [N("Base"), String(s.base)], [N("Moves"), String(s.movePenalty)], [N("Webs"), `+${s.runs}`], [N("Cards revealed"), `+${s.reveal ?? 0}`],
       [N("Time bonus"), `+${s.time}`], [N("No-undo bonus"), `+${s.noUndo}`], [N("Total"), String(s.total)],
     ];
     ui.column("score-breakdown", () => {
       for (const [k, v] of rows) ui.row(`sb-${k}`, () => { para(T(k), w - 90, "dt"); ui.spacer(); ui.style(__l10nStyle("dd")).id(`sb-${k}-v`).label(v); }, { width: w, align: "center" });
     }, { spacing: 2.4, width: w });
     const time = `${Math.floor(st.elapsedMs / 60000)}:${String(Math.floor(st.elapsedMs / 1000) % 60).padStart(2, "0")}`;
-    para(T("{moves} moves · {invalid} invalid · {time}", { moves: st.moves, invalid: st.invalid, time }) + (st.terminalReason ? " · " + T(TERMINAL_TEXT[st.terminalReason] || st.terminalReason) : ""), w, "dim", "results-line");
+    para(T("Moves: {moves} · Invalid: {invalid} · Time: {time}", { moves: st.moves, invalid: st.invalid, time }) + (st.terminalReason ? " · " + T(TERMINAL_TEXT[st.terminalReason] || st.terminalReason) : ""), w, "dim", "results-line");
+    if (won && st.score.total > x.prevBest) para(T("New best score!"), w, "strong", "results-best");
+    else if (x.prevBest) para(T("Best on this deal: {score}", { score: x.prevBest }), w, "dim", "results-best");
+    if (x.def.deal?.winning) para(T("A winning deal: at least one way to clear every web existed."), w, "dim", "results-deal");
     const lb = leaderboardLine();
     if (lb) para(lb, w, "dim", "results-lb");
     for (const k of newly) {
@@ -773,15 +969,17 @@ function resultsDialog(L: Layout): void {
     }
   }, (w) => {
     const next = nextRecommended();
+    // A won lesson or stage leads on; anything else leads to another try.
+    const onward = won && (next.label === "Next lesson" || next.label === "Next stage");
     const list: Btn[] = [
-      { id: "btn-retry", text: T("Retry"), style: ["btn-primary"], act: resultsRetry },
-      { id: "btn-next", text: T(next.label), act: next.act },
+      { id: "btn-retry", text: T("Retry"), style: onward ? undefined : ["btn-primary"], act: resultsRetry },
+      { id: "btn-next", text: T(next.label), style: onward ? ["btn-primary"] : undefined, act: next.act },
       { id: "btn-title", text: T("Title"), act: resultsTitle },
     ];
     // Short windows: the three in a row, so the score keeps the room.
     if (L.short) flow("results-actions", list, w);
     else for (const b of list) button(b, w);
-  }, null, won ? "🕸 " : "", "btn-retry");
+  }, null, won ? "🕸 " : "", won && (x.def.mode === "learn" || x.def.mode === "journey") ? "btn-next" : "btn-retry");
 }
 
 // ------------------------------------------------------------------ toasts and captions
@@ -798,7 +996,7 @@ function caption(L: Layout): void {
 
 export function drawScreens(): void {
   if (app.screen !== "help") { drawScreensImmediate(); return; }
-  const actions = ["left","right","up","down","confirm","deal","hint","undo","pause"];
+  const actions = ["left","right","up","down","confirm","deal","hint","undo","redo","pause"];
   const version = JSON.stringify([(app as any).settings ?? (app as any).options ?? {}, (platform as any).options ?? {}, actions.map((action) => bindings(action))]);
   ui.retain!("help-screen", version, drawScreensImmediate);
 }

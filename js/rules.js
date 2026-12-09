@@ -4,7 +4,8 @@
 // Rules contract (card sequencing puzzle):
 //  - 104 cards across ten tableau columns. Difficulty sets how many distinct
 //    suits are in play: 1 suit (8 copies of each rank), 2 suits (4 copies),
-//    or 4 suits (2 copies). Ranks run 1 (Ace) .. 13 (King).
+//    3 suits (3, 3, and 2 copies), or 4 suits (2 copies).
+//    Ranks run 1 (Ace) .. 13 (King).
 //  - A face-up descending SAME-SUIT run travels together. It may be placed on
 //    a column whose top card is exactly one rank higher (any suit), or on an
 //    empty column.
@@ -12,7 +13,8 @@
 //  - A complete King-to-Ace same-suit run (13 cards) at a column top is removed
 //    to a foundation web. Eight webs wins the round.
 //  - The stock holds five packets of ten cards. Dealing places one face-up card
-//    on every column and is only legal when no column is empty.
+//    on every column and is only legal when no column is empty (unless the round
+//    uses the optional unrestricted-deal rule).
 //  - Loss: move/time limit exceeded, or no legal moves with an empty stock.
 // Determinism: state changes happen only through applyCommand(); identical
 // (version, seed, command list) always yields identical state hashes.
@@ -27,6 +29,7 @@ export const SCORE = {
   BASE: 500,
   MOVE_PENALTY: -1,
   RUN: 100,
+  REVEAL: 10,
   TIME_BONUS_PER_SEC: 2,
   NO_UNDO_BONUS: 50,
 };
@@ -87,12 +90,16 @@ export function cardLabel(c) {
   return `${rankLabel(c.r)}·s${c.s}`;
 }
 
+export function threadCopies(suits, suit) {
+  return Math.floor(WEB_COUNT / suits) + Number(suit < WEB_COUNT % suits);
+}
+
 // Build the 104-card deck for a suit count, shuffled by the rules stream.
 export function buildDeck(seed, suits) {
-  if (![1, 2, 4].includes(suits)) throw new Error('buildDeck: suits must be 1, 2 or 4');
-  const copies = 8 / suits;
+  if (![1, 2, 3, 4].includes(suits)) throw new Error('buildDeck: suits must be 1, 2, 3 or 4');
   const deck = [];
   for (let s = 0; s < suits; s++) {
+    const copies = threadCopies(suits, s);
     for (let k = 0; k < copies; k++) {
       for (let r = 1; r <= 13; r++) deck.push(card(r, s, 0));
     }
@@ -135,7 +142,11 @@ export function createGame(def) {
     stock = (def.layout.stock || []).map((pk) => pk.map((c) => ({ ...c })));
     if (cols.length !== COLUMN_COUNT) throw new Error('createGame: layout needs ten columns');
   } else {
-    ({ cols, stock } = dealLayout(buildDeck(def.seed, suits)));
+    // A def may carry its own shuffled deck (winning deals) or the key to shuffle by (shuffle strength).
+    const deck = Array.isArray(def.deck) && def.deck.length === 104
+      ? def.deck.map((c) => card(c.r, c.s, 0))
+      : buildDeck(def.deckKey || def.seed, suits);
+    ({ cols, stock } = dealLayout(deck));
   }
   return {
     v: RULES_VERSION,
@@ -143,6 +154,8 @@ export function createGame(def) {
     contentId: def.contentId || null,
     mode: def.mode || 'practice',
     suits,
+    revealPoints: !!def.revealPoints, // +SCORE.REVEAL for each hidden card turned up
+    unrestrictedDeal: !!def.unrestrictedDeal, // optional rule: a row may be dealt while a column is empty
     cols,
     stock,
     foundations: 0,
@@ -229,11 +242,25 @@ export function listLegalMoves(state) {
   return out;
 }
 
+// A legal move that changes nothing worth having: a whole column into an empty one, or a
+// run taken off a card it already fits on without gaining a same-thread join.
+export function isUsefulMove(state, m) {
+  if (m.toEmpty && m.idx === 0) return false;
+  if (m.idx === 0) return true;
+  const moving = state.cols[m.from][m.idx];
+  const below = state.cols[m.from][m.idx - 1];
+  if (!below.u || below.r !== moving.r + 1) return true;
+  const dest = topCard(state, m.to);
+  return !!dest && dest.s === moving.s && below.s !== moving.s;
+}
+
 // Hints and tutorials call the exact same legality API as play.
 // Preference: complete a run > reveal a face-down card > build in-suit >
 // non-empty destination > anything legal.
-export function getHint(state) {
-  const moves = listLegalMoves(state);
+// `last` is the move just played: a hint never sends the run straight back (no ping-pong).
+export function getHint(state, last = null) {
+  const moves = listLegalMoves(state).filter((m) => isUsefulMove(state, m) &&
+    !(last && last.type === 'move' && m.from === last.to && m.to === last.from));
   if (!moves.length) return null;
   const scored = moves.map((m) => {
     let score = 0;
@@ -244,7 +271,6 @@ export function getHint(state) {
     if (m.idx > 0 && !state.cols[m.from][m.idx - 1].u) score += 120; // flips a card
     if (dest && dest.s === moving.s) score += 60;                    // in-suit build
     if (!m.toEmpty) score += 10;
-    if (m.toEmpty && m.idx === 0) score -= 50;                       // shuffling a whole column
     return { m, score };
   });
   scored.sort((a, b) => b.score - a.score || a.m.from - b.m.from || a.m.to - b.m.to || a.m.idx - b.m.idx);
@@ -253,7 +279,7 @@ export function getHint(state) {
 
 export function canDeal(state) {
   return state.status === 'active' && state.stock.length > 0 &&
-    state.cols.every((c) => c.length > 0);
+    (state.unrestrictedDeal || state.cols.every((c) => c.length > 0));
 }
 
 export function cardsInPlay(state) {
@@ -288,7 +314,8 @@ function recomputeTotal(state) {
   const s = state.score;
   s.movePenalty = state.moves * SCORE.MOVE_PENALTY;
   s.runs = state.foundations * SCORE.RUN;
-  s.total = Math.max(0, s.base + s.movePenalty + s.runs + s.time + s.noUndo);
+  if (state.revealPoints) s.reveal = state.flips * SCORE.REVEAL;
+  s.total = Math.max(0, s.base + s.movePenalty + s.runs + s.time + s.noUndo + (s.reveal || 0));
 }
 
 function flipExposed(state, col, events) {
@@ -410,7 +437,7 @@ export function applyCommand(state, cmd) {
     }
     case 'deal': {
       if (s.stock.length === 0) return { state, error: 'stock-empty' };
-      if (!s.cols.every((c) => c.length > 0)) {
+      if (!s.unrestrictedDeal && !s.cols.every((c) => c.length > 0)) {
         // Dealing with an empty column is a rule violation, recorded.
         s.invalid += 1;
         events.push({ type: 'invalid', reason: 'empty-column' });

@@ -29,8 +29,10 @@ import { onAction, onPointerButton, onPointerMove, onTouch, vibrate } from "star
 import * as ui from "starhermit:ui";
 import { onSessionEnded, requestSignIn } from "starhermit:platform";
 import { Session, clock } from "../js/session.js";
-import { ACHIEVEMENTS, JOURNEY, LESSONS, SUITS, dailyForDate, getTheme } from "../js/content.js";
-import { rankLabel } from "../js/rules.js";
+import { ACHIEVEMENTS, DAILY_TASKS, JOURNEY, LESSONS, SUITS, dailyForDate, dailyGoalsMet, dailyTaskDef, getTheme, practiceDef } from "../js/content.js";
+import { dealSteps } from "../js/deals.js";
+import { recordStats } from "../js/progress.js";
+import { isMovableRun, rankLabel, topRunLength } from "../js/rules.js";
 import { computeLayout } from "../js/layout.js";
 import * as audio from "./audio.ts";
 import { N, T } from "./i18n.ts";
@@ -42,7 +44,7 @@ import { applyTheme, initStyles } from "./style.ts";
 
 // -- the shapes this client reads ------------------------------------------------------------
 export interface Card { r: number; s: number; u: number }
-export interface Score { base: number; movePenalty: number; runs: number; time: number; noUndo: number; total: number }
+export interface Score { reveal?: number; base: number; movePenalty: number; runs: number; time: number; noUndo: number; total: number }
 export interface State {
   cols: Card[][]; stock: Card[][]; foundations: number; webGoal: number; status: string; terminalReason: string | null;
   elapsedMs: number; moves: number; invalid: number; undos: number; score: Score;
@@ -52,25 +54,27 @@ export interface Def {
   id: string; title: string; mode: string; seed: string; suits: number; ranked: boolean;
   limits: { moves?: number; timeMs?: number }; assists: { hints: boolean; undo: boolean };
   goals?: { note?: string; mastery?: boolean }; tutorial?: { steps: { text: string }[] };
+  deal?: { shuffle: string; winning: boolean; free: boolean } | null; unrestrictedDeal?: boolean;
+  dailyDate?: string | null; dailyTask?: string | null;
 }
 export interface Rect { x: number; y: number; w: number; h: number }
 export interface Layout { cw: number; ch: number; gap: number; topBar: number; cols: Rect[][]; pads: Rect[]; stock: Rect[]; foundations: Rect[]; W: number; H: number }
-export interface HistoryRow { contentId: string; mode: string; status: string; at: number; score: Score; moves: number; foundations: number }
+export interface HistoryRow { contentId: string; title?: string; dailyTask?: string | null; mode: string; status: string; at: number; score: Score; moves: number; foundations: number }
 interface SessionApi {
   machine: string; def: Def | null; state: State | null; selection: { from: number; idx: number } | null; toolTallies: { deal: number; empty: number; run: number };
   startRound(def: Def): void; beginActive(): void; pause(reason?: string): void; resume(): void; background(): void;
   dispatch(cmd: Record<string, unknown>): { error?: string }; inRound(): boolean; tapCard(col: number, idx: number): { error?: string };
   tapColumnPad(col: number): { error?: string }; commitMove(to: number): { error?: string }; deal(): { error?: string } | undefined;
   giveUp(): { error?: string }; hint(): { from: number; idx: number; to: number; none?: boolean; canDeal?: boolean; error?: string } | null;
-  legalTargets(): number[]; undoAllowed(): boolean; undo(): { error?: string }; currentLessonStep(): { text: string } | null;
+  legalTargets(): number[]; undoAllowed(): boolean; undo(): { error?: string }; redoAllowed(): boolean; redo(): { error?: string }; currentLessonStep(): { text: string } | null;
   saveSnapshot(): void; restoreSnapshot(): unknown; hasSnapshot(): boolean; nowMs(): number;
 }
 type Ev = Record<string, unknown> & { type: string };
 
-export type Screen = "title" | "modes" | "journey" | "lessons" | "challenges" | "practice" | "help" | "scores" | "play";
+export type Screen = "title" | "modes" | "daily" | "journey" | "lessons" | "challenges" | "practice" | "help" | "scores" | "play";
 export type Modal = "pause" | "settings" | "results";
 export interface Results {
-  def: Def; st: State; won: boolean; headlineKey: string; newly: string[];
+  def: Def; st: State; won: boolean; headlineKey: string; newly: string[]; prevBest: number;
 }
 
 const STEP_MS = 1000 / 60;
@@ -95,29 +99,42 @@ export const app = {
   results: null as Results | null,
   lb: null as null | "posting" | platform.Posted,
   seedText: "",
+  /** The Daily screen's chosen day (UTC, YYYY-MM-DD; empty is today) and the calendar's month. */
+  dailyDay: "",
+  dailyMonth: { y: 0, m: 0 },
   /** The table's layout this frame (playfield logical px) and the playfield's window position. */
   layout: null as Layout | null,
   board: { x: 0, y: 0, w: 1, h: 1 },
   /** A finger has touched the screen (wider card strips, as the browser build's pointer: coarse). */
   coarse: false,
   /** The run being dragged (a press on a card that moved past 12 px). */
-  drag: null as { col: number; idx: number; x: number; y: number; active: boolean } | null,
+  drag: null as { col: number; idx: number; x: number; y: number; active: boolean; dx: number; dy: number } | null,
 };
 export const options = platform.options;
 export const session = new Session(platform.local, (e: Ev) => onEvent(e)) as unknown as SessionApi;
 export let history: HistoryRow[] = [];
 let timeWarned = false;
+// Several cursor inputs can arrive together when a frame runs late.
+let cursorAnnouncement = "";
 
 // ------------------------------------------------------------------ helpers
 export function announce(text: string): void { if (text) ui.announce(String(text).slice(0, 500)); }
 /** ui.js toast(): 4 s by default. */
-const liveToasts: { toast: ReturnType<NonNullable<typeof ui.toast>>; until: number }[] = [];
+const liveToasts: { toast: ReturnType<NonNullable<typeof ui.toast>>; text: string; until: number }[] = [];
+/** Takes down every toast (round end), or only the "no moves" advice once the table has changed. */
+function clearToasts(only?: string): void {
+  for (let i = liveToasts.length - 1; i >= 0; i--) {
+    if (only === undefined || liveToasts[i]!.text === only) liveToasts.splice(i, 1)[0]!.toast?.dismiss();
+  }
+}
 export function toast(text: string, ms = 4000): void {
   // The stack holds three and queues the rest: the oldest makes way, so a new lesson step shows at once.
   while (liveToasts.length && liveToasts[0]!.until < now()) liveToasts.shift();
+  const same = liveToasts.findIndex((t) => t.text === text);
+  if (same >= 0) liveToasts.splice(same, 1)[0]!.toast?.dismiss(); // the same message never stacks
   if (liveToasts.length >= 3) liveToasts.shift()!.toast?.dismiss();
   const handle = ui.toast!(text, { duration: ms / 1000, style: "toast", dismissible: false, announce: false, position: "bottom", offset: toastOffset() });
-  liveToasts.push({ toast: handle, until: now() + ms / 1000 });
+  liveToasts.push({ toast: handle, text, until: now() + ms / 1000 });
 }
 export function haptic(ms = 12): void { if (options.haptics) { try { vibrate(ms); } catch { /* no motor */ } } }
 export const theme = (): render.Theme => getTheme(options.theme) as render.Theme;
@@ -138,7 +155,10 @@ export function defTitle(def: Def | null): string {
   let m = /^(\d+)\. (.+)$/.exec(t);
   if (m) return `${m[1]}. ${T(m[2]!)}`;
   m = /^Daily — (.+)$/.exec(t);
-  if (m) return T("Daily — {date}", { date: m[1]! });
+  if (m) {
+    const task = DAILY_TASKS.find((x: { id: string }) => x.id === def?.dailyTask) as { name: string } | undefined;
+    return T("Daily — {date}", { date: m[1]! }) + (task ? ` · ${T(task.name)}` : "");
+  }
   m = /^Practice — (.+)$/.exec(t);
   if (m) return T("Practice — {name}", { name: T(m[1]!) });
   return T(t);
@@ -187,6 +207,7 @@ export function show(screen: Screen, focus: string | null = null): void {
   app.openedFrame = frame().frame;
   app.focusNext = focus;
   app.drag = null;
+  cursorAnnouncement = "";
   ui.setFocus(null);
   render.setActive(screen === "play");
   if (screen !== "play") render.clearFx();
@@ -233,17 +254,48 @@ export function startRound(def: Def): void {
   else countdown();
 }
 function countdown(): void {
-  if (preferences().reducedMotion) { session.beginActive(); return; }
+  // Only a clocked round counts down; untimed patience starts at once.
+  if (preferences().reducedMotion || !session.def?.limits.timeMs) { session.beginActive(); return; }
   app.countdown = { n: 3, left: 700 };
   audio.cue("tick");
 }
 function showLessonStep(): void {
   const step = session.currentLessonStep();
-  if (step) { announce(T(step.text)); toast(T(step.text)); }
+  if (step) announce(T(step.text)); // the table shows it until the step is done
 }
-export function startDaily(): void {
+/** The Daily screen's day: the chosen one, else today. */
+export function dailyDay(): string { return app.dailyDay || platform.todayUTC(); }
+export function openDaily(): void {
+  app.dailyDay = "";
   const day = platform.todayUTC();
-  startRound(dailyForDate(new Date(day + "T12:00:00Z")) as Def);
+  app.dailyMonth = { y: Number(day.slice(0, 4)), m: Number(day.slice(5, 7)) - 1 };
+  show("daily", "daily-start");
+}
+/** The day's Daily deal, or one of its five tasks. An earlier day replays unranked. */
+export function startDaily(day: string = platform.todayUTC(), task: string | null = null): void {
+  const date = new Date(day + "T12:00:00Z");
+  const def = task ? dailyTaskDef(date, task) : dailyForDate(date);
+  if (day !== platform.todayUTC()) def.ranked = false;
+  startRound(def as Def);
+}
+/** A Practice round with the player's deal options (shuffle strength, winning-deal rate, empty-column deal). */
+export function startPractice(difficulty: string, seed?: string, customId = false): void {
+  if (dealing) return;
+  const def = practiceDef(difficulty, seed || undefined) as Def;
+  if (customId) def.id = `custom:${seed || def.seed}`;
+  dealing = dealSteps(def, platform.progress().practice) as Generator<number, Def>;
+  stepDeal();
+}
+/** A winning deck is built over several frames (two attempts each) so no frame stalls. */
+let dealing: Generator<number, Def> | null = null;
+function stepDeal(): void {
+  if (!dealing) return;
+  if (app.screen !== "practice") { dealing = null; return; }
+  for (let i = 0; i < 2; i++) {
+    const r = dealing.next();
+    if (r.done) { dealing = null; clearToasts("🕸 …"); startRound(r.value); return; }
+  }
+  if (!liveToasts.some((t) => t.text === "🕸 …")) toast("🕸 …", 8000);
 }
 export function resumeSaved(): void {
   const snap = session.restoreSnapshot();
@@ -282,7 +334,12 @@ export function doUndo(): void {
   const r = session.undo();
   if (!r.error) { audio.cue("undo"); announce(T("Move undone.")); }
 }
+export function doRedo(): void {
+  const r = session.redo();
+  if (!r.error) { audio.cue("move"); announce(T("Move redone.")); }
+}
 export function doHint(): void {
+  session.selection = null; // one marked move at a time
   const h = session.hint();
   const st = session.state;
   if (h && !h.error && !h.none && st) {
@@ -293,8 +350,8 @@ export function doHint(): void {
     const suit = suits()[c.s]!;
     announce(T("Hint: move the {rank} of {suit} from column {from} to column {to}.", { rank: rankLabel(c.r), suit: T(suit.name), from: h.from + 1, to: h.to + 1 }));
   } else if (h?.none) {
-    announce(T(h.canDeal ? N("No moves — deal from the stock.") : N("No legal moves remain.")));
-    toast(T(h.canDeal ? N("No moves available — deal from the stock.") : N("No legal moves remain.")));
+    announce(T(h.canDeal ? N("No moves — deal from the stock.") : N("No useful moves left. Undo, or give up from the menu.")));
+    toast(T(h.canDeal ? N("No moves available — deal from the stock.") : N("No useful moves left. Undo, or give up from the menu.")));
   } else if (h?.error) {
     toast(reasonText(h.error), 2500);
   }
@@ -333,8 +390,8 @@ export function moveFocus(dx: number, dy: number): void {
   }
   const f = app.focusCard;
   const cd = st.cols[f.col]?.[f.idx];
-  if (cd) announce(cardLabel(f.col, f.idx));
-  else if (!st.cols[f.col]?.length) announce(T("Column {n} (empty)", { n: f.col + 1 }));
+  if (cd) cursorAnnouncement = cardLabel(f.col, f.idx);
+  else if (!st.cols[f.col]?.length) cursorAnnouncement = T("Column {n} (empty)", { n: f.col + 1 });
 }
 export function confirmFocus(): void {
   if (!app.focusCard) { moveFocus(0, 0); return; }
@@ -349,7 +406,7 @@ export function cardLabel(col: number, idx: number, st: State = session.state!):
   if (!cd.u) return T("Column {n}: face-down card", { n: col + 1 });
   const suit = suits()[cd.s]!;
   const runLen = st.cols[col]!.length - idx;
-  return T("Column {n}: {rank} of {suit}", { n: col + 1, rank: rankLabel(cd.r), suit: T(suit.name) }) + (runLen > 1 ? T(", run of {n}", { n: runLen }) : "");
+  return T("Column {n}: {rank} of {suit}", { n: col + 1, rank: rankLabel(cd.r), suit: T(suit.name) }) + (runLen > 1 && isMovableRun(st, col, idx) ? T(", run of {n}", { n: runLen }) : "");
 }
 
 // ------------------------------------------------------------------ pause
@@ -379,6 +436,10 @@ function onEvent(e: Ev): void {
     case "game-event": {
       const ev = e.event as Ev & { reason?: string; col?: number; to?: number };
       const st = e.state as State;
+      if (ev.type === "move" || ev.type === "deal") {
+        clearToasts(T("No moves available — deal from the stock."));
+        clearToasts(T("No useful moves left. Undo, or give up from the menu."));
+      }
       if (ev.type === "move") audio.cue("move");
       else if (ev.type === "flip") audio.cue("flip");
       else if (ev.type === "deal") audio.cue("deal");
@@ -392,6 +453,7 @@ function onEvent(e: Ev): void {
       } else if (ev.type === "win") audio.cue("win");
       else if (ev.type === "lose") audio.cue("lose");
       render.eventFx(ev, app.layout);
+      if (ev.type === "move") celebrateRun(st, ev.to!, Number((ev as { count?: number }).count ?? 0));
       break;
     }
     case "invalid":
@@ -414,9 +476,31 @@ function onEvent(e: Ev): void {
       const msg = a ? T("Round restored. You were away {min} min; {webs}/{goal} webs cleared, score {score}.", a) : String(e.summary);
       toast(msg, 6000); announce(msg); break;
     }
+    case "hint":
+      // Automatic hint (session.autoHint): only no-moves-but-deal arrives unrequested; doHint shows its own.
+      if (e.auto) {
+        audio.cue("hint");
+        const text = T(e.canDeal ? N("No moves available — deal from the stock.") : N("No useful moves left. Undo, or give up from the menu."));
+        announce(text);
+        toast(text, 6000);
+      }
+      break;
     case "round-end": queueMicrotask(onRoundEnd); break;
     default:
   }
+}
+
+/** A same-thread run passing 5 or 9 cards is celebrated: progress felt long before a whole web. */
+function celebrateRun(st: State, to: number, moved: number): void {
+  const now = topRunLength(st, to) as number;
+  const before = now > moved ? now - moved : 0;
+  const passed = [9, 5].find((n) => before < n && now >= n);
+  if (!passed) return;
+  toast(T("{n} cards in one thread!", { n: now }), 2500);
+  announce(T("{n} cards in one thread!", { n: now }));
+  haptic(passed >= 9 ? 40 : 20);
+  audio.cue("achievement");
+  render.eventFx({ type: "run-complete", col: to }, app.layout);
 }
 
 function onRoundEnd(): void {
@@ -443,14 +527,25 @@ function onRoundEnd(): void {
   if (t.deal > 0 && t.empty > 0 && t.run > 0 && won) grant("mechanic_master");
   const best = progress.bests[def.id];
   if (won && (!best || st.score.total > best)) progress.bests[def.id] = st.score.total;
-  history.push({ contentId: def.id, mode: def.mode, status: st.status, at, score: { ...st.score }, moves: st.moves, foundations: st.foundations });
+  if (def.mode !== "learn") recordStats(progress, def.suits, st.status, st.elapsedMs, st.score.total);
+  if (def.mode === "daily" && def.dailyDate) {
+    if (won) progress.crowns[def.dailyDate] = true;
+    if (won && def.dailyTask) progress.tasks[def.dailyDate] = { ...progress.tasks[def.dailyDate], [def.dailyTask]: true };
+    if (!def.dailyTask) {
+      const met = dailyGoalsMet(def.dailyDate, { status: st.status, foundations: st.foundations, moves: st.moves, undos: st.undos }) as boolean[];
+      const had = progress.goals[def.dailyDate] ?? [];
+      progress.goals[def.dailyDate] = met.map((v, i) => v || !!had[i]);
+    }
+  }
+  history.push({ contentId: def.id, title: def.title, dailyTask: def.dailyTask, mode: def.mode, status: st.status, at, score: { ...st.score }, moves: st.moves, foundations: st.foundations });
   if (history.length > 50) history.shift();
   platform.saveProgress();
   platform.local.saveLocal(platform.HISTORY_KEY, history);
 
   const headlineKey = won ? N("All webs cleared!") : st.status === "aborted" ? N("Round abandoned") : N("The weave holds…");
-  app.results = { def, st, won, headlineKey, newly };
+  app.results = { def, st, won, headlineKey, newly, prevBest: best ?? 0 };
   app.hintMove = null;
+  clearToasts(); // nothing covers the results
   postToLeaderboard(def, st);
   clearModals();
   openModal("results");
@@ -484,7 +579,8 @@ export function nextRecommended(): { label: string; act: () => void } {
   const def = app.results?.def ?? session.def;
   if (def?.mode === "journey") {
     const idx = JOURNEY.findIndex((j: Def) => j.id === def.id);
-    if (idx >= 0 && idx + 1 < JOURNEY.length) return { label: N("Next stage"), act: () => startRound(JOURNEY[idx + 1] as Def) };
+    // The next stage opens only once this one is won.
+    if (idx >= 0 && idx + 1 < JOURNEY.length && platform.progress().journey[def.id]) return { label: N("Next stage"), act: () => startRound(JOURNEY[idx + 1] as Def) };
   }
   if (def?.mode === "learn") {
     const idx = LESSONS.findIndex((l: Def) => l.id === def.id);
@@ -532,6 +628,7 @@ onAction((e) => {
     case "deal": doDeal(); break;
     case "hint": doHint(); break;
     case "undo": doUndo(); break;
+    case "redo": doRedo(); break;
     case "left": ui.setFocus(null); moveFocus(-1, 0); break;
     case "right": ui.setFocus(null); moveFocus(1, 0); break;
     case "up": ui.setFocus(null); moveFocus(0, -1); break;
@@ -573,7 +670,8 @@ function cardAt(bx: number, by: number): { col: number; idx: number } | null {
   if (!L || !st) return null;
   for (let c = 0; c < L.cols.length; c++) {
     const rects = L.cols[c]!;
-    for (let i = rects.length - 1; i >= 0; i--) {
+    // The layout is last frame's: a column may have shrunk since.
+    for (let i = Math.min(rects.length, st.cols[c]!.length) - 1; i >= 0; i--) {
       const r = rects[i]!;
       if (bx >= r.x && bx <= r.x + r.w && by >= r.y && by <= r.y + r.h) return { col: c, idx: i };
     }
@@ -590,11 +688,16 @@ function boardInput(): void {
       if (!playing() || !session.inRound()) continue;
       const hit = cardAt(p.x, p.y);
       if (!hit || !session.state!.cols[hit.col]![hit.idx]!.u) continue;
-      app.drag = { col: hit.col, idx: hit.idx, x: p.x, y: p.y, active: false };
+      app.drag = { col: hit.col, idx: hit.idx, x: p.x, y: p.y, active: false, dx: 0, dy: 0 };
     } else if (q.kind === "move") {
       const d = app.drag;
-      if (!d || d.active) continue;
+      if (!d) continue;
+      d.dx = p.x - d.x;
+      d.dy = p.y - d.y;
+      if (d.active) continue;
       if (Math.hypot(p.x - d.x, p.y - d.y) > 12) {
+        // Dragging from another column picks that column's run up instead.
+        if (session.selection && session.selection.from !== d.col) session.selection = null;
         if (session.selection === null) {
           const r = session.tapCard(d.col, d.idx);
           if (!r.error && session.selection) audio.cue("select");
@@ -719,7 +822,12 @@ onFixedUpdate(() => {
 
 let frameDt = 0;
 onUpdate((dt) => {
+  stepDeal();
   frameDt = dt;
+  if (cursorAnnouncement) {
+    if (playing()) announce(cursorAnnouncement);
+    cursorAnnouncement = "";
+  }
   applyLook();
   audio.update();
   const t = now();

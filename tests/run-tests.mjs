@@ -23,12 +23,14 @@ const test = (name, fn) => tests.push([name, fn]);
 
 // --- deck & layout ------------------------------------------------------------
 test('deck has 104 cards with correct copies per suit count', () => {
-  for (const suits of [1, 2, 4]) {
-    const deck = buildDeck('t', suits);
+  for (const expected of [[8], [4, 4], [3, 3, 2], [2, 2, 2, 2]]) {
+    const deck = buildDeck('t', expected.length);
     assert.equal(deck.length, 104);
     const counts = new Map();
     for (const c of deck) counts.set(`${c.r}:${c.s}`, (counts.get(`${c.r}:${c.s}`) || 0) + 1);
-    for (const [, n] of counts) assert.equal(n, 8 / suits);
+    for (const [suit, copies] of expected.entries()) {
+      for (let rank = 1; rank <= 13; rank++) assert.equal(counts.get(`${rank}:${suit}`), copies);
+    }
   }
 });
 
@@ -256,7 +258,7 @@ test('property: same version+seed+commands → identical state hashes (20 seeds)
   for (let i = 0; i < 20; i++) {
     const seed = `prop-${i}`;
     const commands = [];
-    let state = createGame({ seed, suits: [1, 2, 4][i % 3] });
+    let state = createGame({ seed, suits: (i % 4) + 1 });
     const rng = createStream(`drive-${i}`);
     for (let k = 0; k < 60 && state.status === 'active'; k++) {
       const legal = listLegalMoves(state);
@@ -334,6 +336,58 @@ test('session undo is a replayable command; envelopes validate after undo', () =
   assert.ok(s.verifyOwnReplay(), 'new moves after consecutive undos must replay');
 });
 
+// --- auto-move ---------------------------------------------------------------------
+test('tapping the lifted card again moves it to the same thread first, else sets it down', () => {
+  const platform = { saveLocal() {}, loadLocal: () => null, serverOffsetMs: () => 0, recordResult() {} };
+  const cols = Array.from({ length: COLUMN_COUNT }, () => [card(9, 0)]);
+  cols[0] = [card(12, 0), card(2, 0)];
+  cols[1] = [card(3, 1)];
+  cols[2] = [card(3, 0)];
+  const s = new Session(platform, () => {});
+  s.startRound({ id: 'auto-move', mode: 'practice', seed: 'am', suits: 2, layout: { cols, stock: [] }, assists: {}, limits: {}, par: {} });
+  s.beginActive();
+  s.tapCard(0, 1);
+  s.tapCard(0, 1);
+  assert.equal(s.state.cols[2].length, 2);
+  assert.equal(s.selection, null);
+  s.tapCard(3, 0);
+  s.tapCard(3, 0);
+  assert.equal(s.selection, null);
+  assert.equal(s.state.cols[3].length, 1);
+});
+
+// --- automatic hints ---------------------------------------------------------------
+test('automatic hint appears on its own when only a deal is left (hint rounds only)', () => {
+  const platform = { saveLocal() {}, loadLocal: () => null, serverOffsetMs: () => 0, recordResult() {} };
+  const stuck = () => {
+    // The 9s cannot rest on each other; the only move is the 2 onto the 3, which leaves nothing but a deal.
+    const cols = Array.from({ length: COLUMN_COUNT }, () => [card(9, 0)]);
+    cols[0] = [card(12, 0), card(2, 0)];
+    cols[1] = [card(3, 0)];
+    return { cols, stock: [Array.from({ length: COLUMN_COUNT }, () => card(5, 0))] };
+  };
+  const run = (assists) => {
+    const events = [];
+    const s = new Session(platform, (e) => events.push(e));
+    s.startRound({ id: 'auto-hint', mode: 'practice', seed: 'ah', suits: 1, layout: stuck(), assists, limits: {}, par: {} });
+    s.beginActive();
+    // One legal move exists (2 onto the 3); no auto hint while a move remains.
+    assert.ok(listLegalMoves(s.state).length > 0);
+    assert.equal(events.filter((e) => e.type === 'hint').length, 0);
+    s.selection = { from: 0, idx: 1 };
+    assert.ok(!s.commitMove(1).error);
+    return { s, events };
+  };
+  const on = run({ hints: true, undo: true });
+  assert.equal(listLegalMoves(on.s.state).length, 0);
+  const hints = on.events.filter((e) => e.type === 'hint');
+  assert.equal(hints.length, 1);
+  assert.ok(hints[0].auto && hints[0].none && hints[0].canDeal);
+  const off = run({ hints: false, undo: true });
+  assert.equal(off.events.filter((e) => e.type === 'hint').length, 0, 'no hint in a no-hints round');
+  assert.ok(on.s.verifyOwnReplay(), 'automatic hints leave replays untouched');
+});
+
 test('replay rejects undo markers pointing at unknown commands', () => {
   const rep = replay({ init: { seed: 'x', suits: 1 }, commands: [{ id: 1, at: 0, type: 'undo', toId: 7 }] });
   assert.equal(rep.ok, false);
@@ -373,11 +427,11 @@ test('compareResults: completion > webs > score > invalid > time > session id', 
 });
 
 // --- content ------------------------------------------------------------------------------
-test('content set: 5 lessons, 40 journey stages, 4 challenges, 3 difficulties, 5 themes', () => {
+test('content set: 5 lessons, 40 journey stages, 4 challenges, 4 difficulties, 5 themes', () => {
   assert.equal(LESSONS.length, 5);
   assert.equal(JOURNEY.length, 40);
   assert.equal(CHALLENGES.length, 4);
-  assert.equal(PRACTICE_DIFFICULTIES.length, 3);
+  assert.equal(PRACTICE_DIFFICULTIES.length, 4);
   assert.equal(THEMES.length, 5);
   assert.ok(ACHIEVEMENTS.length >= 5);
   ACHIEVEMENTS.forEach((a) => assert.match(a.key, /^[a-z0-9_]+$/));
@@ -454,6 +508,36 @@ test('session clock: rounds time on the injected clock (the engine client points
     assert.equal(s.state.status, 'lost');
     assert.equal(s.state.terminalReason, 'time-limit');
   } finally { clock.now = was; }
+});
+
+test('layout: the stock and webs never cover the columns', () => {
+  const st = createGame({ seed: 'pile', suits: 1 });
+  for (const [w, h] of [[960, 415], [1366, 650], [390, 700], [844, 300]]) {
+    const l = computeLayout(st, w, h);
+    const top = l.cols[0][0].y;
+    for (const r of [...l.stock, ...l.foundations]) assert.ok(r.y + r.h <= top, `${w}x${h}: pile ends at ${r.y + r.h}, columns start at ${top}`);
+  }
+});
+
+test('hints never suggest a move that changes nothing', () => {
+  const cols = Array.from({ length: COLUMN_COUNT }, () => [card(13, 0)]);
+  cols[0] = [card(8, 0), card(7, 0)]; // the 7 already rests on an 8 of its thread
+  cols[1] = [card(8, 0)];             // moving it to the other 8 gains nothing
+  const st = createGame({ seed: 'pp', suits: 1, layout: { cols, stock: [] } });
+  assert.ok(listLegalMoves(st).length > 0);
+  assert.equal(getHint(st), null);
+});
+
+test('revealed cards score only in rounds that ask for it', () => {
+  const play = (revealPoints) => {
+    const cols = Array.from({ length: COLUMN_COUNT }, () => [card(13, 0)]);
+    cols[0] = [card(9, 0, 0), card(2, 0)];
+    cols[1] = [card(3, 0)];
+    const st = createGame({ seed: 'rv', suits: 1, layout: { cols, stock: [] }, revealPoints });
+    return applyCommand(st, { id: 1, at: 0, type: 'move', from: 0, idx: 1, to: 1 }).state.score.total;
+  };
+  assert.equal(play(true) - play(false), SCORE.REVEAL);
+  assert.equal(practiceDef('single', 'x').revealPoints, true);
 });
 
 // ---------------------------------------------------------------------------

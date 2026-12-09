@@ -9,7 +9,9 @@ export function computeLayout(state, W, H, opts = {}) {
   const gap = narrow ? 3 : Math.max(6, Math.round(W * 0.008));
   const topBar = Math.round(Math.min(H * 0.16, 120));
   const cw = Math.min((W - gap * 11) / 10, (H - topBar - gap * 2) / 3.6);
-  const ch = cw * 1.4;
+  // Portrait phones: ten columns leave narrow cards, so they grow tall and fan down the free height.
+  const tall = narrow && H > W * 1.2;
+  const ch = cw * (tall ? 1.9 : 1.4);
   // Exposed strip of a face-up card = its tap target and its readable rank:
   // never thinner than the rank line, wider on touch screens.
   const minUp = opts.coarse ? 24 : 18;
@@ -17,7 +19,7 @@ export function computeLayout(state, W, H, opts = {}) {
   const colY = topBar + gap;
   const avail = H - colY - gap;
   const cols = state.cols.map((col) => {
-    let up = Math.max(ch * 0.32, minUp), dn = ch * 0.16;
+    let up = Math.max(ch * (tall ? 0.44 : 0.32), minUp), dn = ch * (tall ? 0.22 : 0.16);
     const natural = col.reduce((h, c, i) => h + (i === 0 ? ch : c.u ? up : dn), 0);
     if (natural > avail && col.length > 1) {
       // Compress face-down cards first, then face-up ones down to the rank line.
@@ -41,10 +43,12 @@ export function computeLayout(state, W, H, opts = {}) {
   // Recompute x by index (indexOf above is unsafe with duplicate empties).
   state.cols.forEach((col, c) => { for (const r of cols[c]) r.x = colX(c); });
   const pads = state.cols.map((col, c) => ({ x: colX(c), y: colY, w: cw, h: Math.max(ch, col.length ? (cols[c].at(-1).y + ch - colY) : ch) }));
-  const stock = state.stock.map((_, i) => ({ x: gap + i * (cw * 0.35), y: gap, w: cw * 0.8, h: ch * 0.8 }));
+  // The stock and the webs stay inside the strip above the columns.
+  const pileH = Math.min(ch * 0.8, topBar - 3);
+  const stock = state.stock.map((_, i) => ({ x: gap + i * (cw * 0.35), y: gap, w: cw * 0.8, h: pileH }));
   const foundations = [];
   for (let i = 0; i < 8; i++) {
-    foundations.push({ x: W - gap - (8 - i) * (cw * 0.62), y: gap, w: cw * 0.55, h: ch * 0.8 });
+    foundations.push({ x: W - gap - (8 - i) * (cw * 0.62), y: gap, w: cw * 0.55, h: pileH });
   }
   return { cw, ch, gap, topBar, cols, pads, stock, foundations, W, H };
 }

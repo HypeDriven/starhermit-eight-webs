@@ -1,7 +1,7 @@
 // Key extraction for the i18n coverage test (also handy for listing keys).
 import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { SUITS, THEMES, LESSONS, JOURNEY, CHALLENGES, PRACTICE_DIFFICULTIES, ACHIEVEMENTS } from '../js/content.js';
+import { SUITS, THEMES, LESSONS, JOURNEY, CHALLENGES, PRACTICE_DIFFICULTIES, ACHIEVEMENTS, DAILY_TASKS } from '../js/content.js';
 
 const ROOT = new URL('..', import.meta.url).pathname;
 const unescape = (s) => s.replace(/\\(['"\\])/g, '$1');
@@ -39,6 +39,7 @@ export function contentKeys() {
   for (const j of JOURNEY) { add(j.title.replace(/^\d+\. /, ''), j.goals?.note); }
   for (const d of PRACTICE_DIFFICULTIES) add(d.name, d.note);
   for (const c of CHALLENGES) add(c.name, c.note);
+  for (const t of DAILY_TASKS) add(t.name, t.note);
   for (const a of ACHIEVEMENTS) add(a.name, a.desc);
   return keys;
 }

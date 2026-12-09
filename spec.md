@@ -11,7 +11,7 @@ Present-tense description of the shipped game. Every statement below is true of 
 | Genre | Single-player card sequencing puzzle (Spider-family patience with authored progression) |
 | Players | 1; local scores, history and a per-device daily board |
 | Session length | Learn lesson 1–2 min; Journey/Practice/Daily round 10–40 min; Challenges 10–25 min |
-| Platforms | StarHermit engine script game (engine 1.55.0, host API 1.55): natively in the StarHermit client and in desktop and mobile browsers through the engine's web runtime |
+| Platforms | StarHermit engine script game (engine 1.59.0, host API 1.59): natively in the StarHermit client and in desktop and mobile browsers through the engine's web runtime |
 | Rendering | `starhermit:scene` orthographic "shadow-box" table under the card layer drawn with `starhermit:ui` (cards, stock, webs and pads are accessible widgets), both from one layout model |
 | Entry | `native/main.ts` (`engine.entry`); browsers open the engine's loader `index.html` (`launch`); platform script `score-script.js` (`server=`) |
 
@@ -19,7 +19,7 @@ Present-tense description of the shipped game. Every statement below is true of 
 
 | Path | Responsibility |
 |---|---|
-| `starhermit.txt` | Manifest: name, description, owner, `server=score-script.js`, cover, `launch=index.html`, `engine.api=1`, `engine.entry=native/main.ts`, `engine.version=1.55.0`, `engine.minor=55`, capabilities `platform,storage,clipboard`, `control.*` and `engine.gamepad.*` for every action |
+| `starhermit.txt` | Manifest: name, description, owner, `server=score-script.js`, cover, `launch=index.html`, `engine.api=1`, `engine.entry=native/main.ts`, `engine.version=1.59.0`, `engine.minor=59`, capabilities `platform,storage,clipboard`, `control.*` and `engine.gamepad.*` for every action |
 | `native/main.ts` | Entry: the round controller (screens and dialogs state, round lifecycle with the saved round, selection, card cursor, drags, Deal/Undo/Hint, the clock, event presentation, progression, achievements, history, score posting, lifecycle), all on the runtime's fixed steps |
 | `native/screens.ts` | Every screen, the HUD, the card layer, dialogs, toasts and captions on `starhermit:ui`; symbols and emoji (▶ ✓ ★ 🕸 🏅 ⏱ ♪ ☰ and the thread glyphs ●◆▲■) are plain text, drawn by the engine's fonts and built-in emoji |
 | `native/render.ts` | The 3D table (`starhermit:scene`): felt, frame, inlay, corner webs, motes, sparks, lights, post chain per look |
@@ -28,6 +28,8 @@ Present-tense description of the shipped game. Every statement below is true of 
 | `native/platform.ts` | Save (progress document), cloud-save migration and merge, device storage, game options and their migration, player, invite link, platform clock, score posting |
 | `native/style.ts`, `native/i18n.ts` | Style sheet + per-theme tokens; the engine's `strings` in the runtime's interface language |
 | `js/rules.js`, `js/content.js`, `js/session.js` | The browser build's pure rules, content and session (unchanged in what they decide; the session's clock is injectable) |
+| `js/deals.js` | How a round is dealt: the winning-deal rate roll, shuffle strength (easy / medium / hard) and the deal options of Practice |
+| `js/construct.js`, `js/planner.js` | Winning decks by construction: a greedy player plays the round while each hidden card's identity is chosen when it is first revealed; `planner.js` lists the candidate moves |
 | `js/layout.js` | `computeLayout`, the table layout shared by the card layer and the 3D table |
 | `js/progress.js` | Pure save helpers: the progress document, the old cloud save reader, option checks, the browser build's settings keys |
 | `assets/strings.json` | The engine string tables: en-US (English keys), en-GB, es-419, es-ES, de-DE, fr-FR, fr-CA, pt-BR and it-IT (en-GB lists only spelling differences) |
@@ -37,7 +39,7 @@ Present-tense description of the shipped game. Every statement below is true of 
 | `index.html`, `starhermit-files.json` | The engine's web loader and file index, written by `npm run package` (never edited) |
 | `score-script.js` | Platform script: range-checks a finished ranked round's total and posts it to the `high-score` board |
 | `server.js` | Local dev server (static files, `/api/v1/time`, legacy routes); not packaged |
-| `tests/` | `run-tests.mjs` (rules, content, session, layout, clock), `progress.test.mjs`, `i18n.test.mjs`, `native.mjs` + `native/*.play` |
+| `tests/` | `run-tests.mjs` (rules, content, session, layout, clock), `progress.test.mjs`, `deals.test.mjs`, `i18n.test.mjs`, `native.mjs` + `native/*.play` |
 | `tools/` | `css.mjs`, `package-web.mjs`, `bake-textures.mjs`, `gen-plays.mjs`, `browser-play.mjs` |
 
 ## 2. Vision and design pillars
@@ -55,10 +57,10 @@ Present-tense description of the shipped game. Every statement below is true of 
 **First 60 seconds** (product QA bar: instructions or guided hints on first contact).
 1. Title screen: key art of the shadow-box table, tagline "Weave descending runs of silk thread. Clear all eight webs.", big **Play**, and one-tap **Daily Challenge / Journey / Learn / Scores / Help**. Journey progress and lifetime webs cleared are shown under the buttons.
 2. **Play → Choose a mode**: six labelled cards (Learn, Journey, Daily, Practice, Challenge, Scores), each with a one-line description. Every mode's setup card states thread count, clock, move budget, assists and ranked/unrated before the player commits.
-3. **Learn → Build Down**: a three-column layout appears with a toast and screen-reader announcement: "Cards stack downward: a card rests on the next rank up. Move the 2 onto the 3 at the foot of the long run." Any other move is refused with "Follow the lesson: …" (`Session.lessonGate`). Two moves later the King-to-Ace thread lifts off, the results modal shows the score breakdown, and **Next lesson** is offered.
+3. **Learn → Build Down**: a three-column layout appears with the step's instruction on a card at the foot of the table (it stays until the step is done) and a screen-reader announcement: "Cards stack downward: a card rests on the next rank up. Move the 2 onto the 3 at the foot of the long run." Any other move is refused with "Follow the lesson: …" (`Session.lessonGate`). Two moves later the King-to-Ace thread lifts off, the results modal shows the score breakdown, and **Next lesson** is offered.
 4. Any non-lesson round opens with a 3-2-1 countdown (700 ms per beat, skipped under reduced motion) and then announces "Round started. Clear 8 webs. 0/8 done."; **Help** (also inside Pause) lists the six rules in plain language.
 
-**Session shape.** Pick a mode → read the setup card → 3-2-1 → lift/drop runs, deal when stuck, hint/undo where allowed → results modal (score table, achievements, Retry / Next / Title) → the next stage or the title. Leaving mid-round autosaves; the title shows **Resume saved round**.
+**Session shape.** Pick a mode → read the setup card → 3-2-1 on clocked rounds → lift/drop runs, deal when stuck, hint/undo where allowed → results modal (score table, achievements, Retry / Next / Title) → the next stage or the title. Leaving mid-round autosaves; the title shows **Resume saved round**.
 
 **Emotional beat.** The lift-off: a thirteen-card thread completing, the column shortening with a burst of accent particles, the three-bell chime and "Web complete! n of 8." The round is built around earning that moment eight times while the stock shrinks.
 
@@ -67,13 +69,13 @@ Present-tense description of the shipped game. Every statement below is true of 
 All rules live in `js/rules.js`; the session (`js/session.js`) only decides which command to send.
 
 ### Deck, layout, threads
-- 104 cards; `buildDeck(seed, suits)` builds `8 / suits` copies of ranks 1–13 for each of `suits ∈ {1, 2, 4}` threads and shuffles with `createStream("deck:" + seed)` (mulberry32 seeded by FNV-1a of the string).
+- 104 cards, with eight copies of each rank across the active threads. The three-thread deck has three Crimson, three Amber and two Jade copies of each rank. The one-, two- and four-thread decks divide the copies evenly. All decks use `createStream("deck:" + seed)` (mulberry32 seeded by FNV-1a).
 - `dealLayout`: columns 0–3 receive 6 cards, columns 4–9 receive 5, only each column's last card face-up (54 cards, 44 hidden); the remaining 50 cards become five face-up stock packets of ten.
 - Authored layouts (`def.layout`) bypass the deal: lessons use them, padding to ten columns with inert single Kings.
 
 ### Legal actions (`checkMove`, `canDeal`)
 - **Move** `{from, idx, to}`: cards `from[idx..]` must all be face-up, same thread, descending by exactly one (`isMovableRun`); destination must be empty or have a top card of rank `moving.r + 1` in **any** thread. Reasons for illegality: `same-column`, `face-down`, `broken-run`, `rank-mismatch`, `out-of-bounds`, `round-over`.
-- **Deal**: legal only while the stock is non-empty and **no column is empty**; one card from the next packet lands face-up on every column in order.
+- **Deal**: legal only while the stock is non-empty and **no column is empty**, unless the round uses the optional **unrestricted deal** rule (`def.unrestrictedDeal`, `state.unrestrictedDeal`; Practice only, off by default), which deals the next row into empty columns too; one card from the next packet lands face-up on every column in order.
 - **giveUp**: ends the round as `aborted / gave-up`.
 - **note**: heartbeat carrying only a timestamp (the UI sends one when a clock expires between inputs).
 - Tapping inside a mixed stack lifts the longest movable run beneath the tap (`Session.movableStart`).
@@ -87,15 +89,16 @@ All rules live in `js/rules.js`; the session (`js/session.js`) only decides whic
 6. `checkTerminal`: `foundations >= webGoal` → **won** (`all-runs`); `moves >= limits.moves` → **lost** (`move-limit`); empty stock with no legal moves and cards still on the table → **lost** (`no-moves`). Otherwise the total is recomputed.
 
 ### Scoring (`SCORE`, `recomputeTotal`, `finish`)
-`total = max(0, 500 − moves + 100 × webs + timeBonus + noUndoBonus)`
+`total = max(0, 500 − moves + 100 × webs + 10 × revealed + timeBonus + noUndoBonus)`
+- `revealed` counts hidden cards turned face up; it scores in every content round (`def.revealPoints`, carried in the replay envelope), so the score climbs long before the first web. Saved rounds without the flag keep the score they started with.
 - `timeBonus` (win only, only when `par.timeMs` exists and `elapsedMs < par.timeMs`) = `floor((par.timeMs − elapsedMs) / 1000) × 2`.
 - `noUndoBonus` = 50 on a win with `undos === 0`.
 - Invalid actions never change the score; they are a tie-break.
 
 Worked examples:
 - Lesson 1 win in 2 moves, no par, no undo: `500 − 2 + 100 + 0 + 50 = 648` (exactly what the results modal shows).
-- Practice "Single Thread" won in 180 moves at 10:00 with par 25:00 and no undo: `500 − 180 + 800 + (1500 − 600) × 2 + 50 = 2970`.
-- Journey stage abandoned after 11 moves: `500 − 11 = 489`, no bonuses.
+- Practice "Single Thread" won in 180 moves at 10:00 with par 25:00 and no undo: `500 − 180 + 800 + 440 + (1500 − 600) × 2 + 50 = 3410` (all 44 hidden cards turned).
+- Journey stage abandoned after 11 moves with 3 cards revealed: `500 − 11 + 30 = 519`, no bonuses.
 
 ### Terminal states
 `status ∈ {active, won, lost, aborted}` with `terminalReason ∈ {all-runs, move-limit, time-limit, no-moves, gave-up}`. Commands after the end return `round-over`. The UI headline is "🕸 All webs cleared!", "Round abandoned", or "The weave holds…".
@@ -103,9 +106,27 @@ Worked examples:
 ### Tie-break (`compareResults`, used by `server.js`'s legacy leaderboard)
 won > lost > aborted; then more webs; then higher total; then fewer invalid actions; then lower `elapsedMs`; then session id.
 
-### Undo and hints
+### Deals: winning decks, winning rate, shuffle strength
+- A def deals from its seed, from `def.deckKey` (the key the open deck is shuffled by) or from `def.deck` (an explicit 104-card deck); the replay envelope's `init` carries all three plus `unrestrictedDeal`.
+- **Winning deals.** `constructWinning(seed, suits)` plays a greedy bot through the real layout. Each face-down card's identity is chosen when it is first revealed (a flip or a stock deal), usually the card that builds on a visible top, drawn from the cards still unplaced. The recorded commands clear eight webs, so the deck has at least one winning line; `tests/deals.test.mjs` replays them through `applyCommand` for one to four threads. A winning line under the standard rule remains valid under the unrestricted-deal rule.
+- **Winning-deal rate** (Practice: Open, 25 %, 50 %, 75 %, Always). A new deal is winning when the seed's roll (`createStream("winroll:" + seed)`) falls under the rate, so a seed is always dealt the same way. The client builds the deck over several frames (`dealSteps`, two attempts a frame). A roll that asks for a winning deck and finds none in three constructions deals an open deck (`def.deal.winning = false`).
+- **Shuffle strength** (Practice: Easy, Medium, Hard). Medium shuffles by the seed. Easy and hard pick, among twelve shuffles of the seed (`seed`, `seed~1` … `seed~11`), the opening with the most or fewest playable moves and in-thread joins (`openness`). For winning decks the strength sets how often a revealed card is the helpful one (96 %, 90 %, 78 %).
+- A results note states "A winning deal" when `def.deal.winning` is true.
+
+### Undo, redo and hints
 - `Session.undo` (only when `def.assists.undo`, during an active round, stack ≤ 200 snapshots) restores the previous serialized state, increments `undos`, and appends a replayable `{type:'undo', toId}` marker; `rules.replay` honours these markers so ranked envelopes still validate. Invalid attempts and lesson-gated moves do not push undo snapshots.
-- `getHint` uses the same `listLegalMoves`, scored: completes a web +1000, flips a hidden card +120, same-thread build +60, non-empty destination +10, moving a whole column into an empty one −50; ties broken by from/to/idx. The UI dashes the run for 3.5 s.
+- `Session.redo` (Redo in the tray, key R, RB) plays the most recently undone action again. Undo records the command behind each snapshot; a new move or deal ends the redo. A redo is an ordinary command, so replays need no marker; it is unavailable in lessons and when undo is off.
+- **Automatic hint.** In a round that allows hints, when the last action leaves no useful move (only a deal, or nothing once the stock is empty), the session emits a hint event (`auto: true`); the client announces and toasts the deal or no-useful-moves message It never changes rules state.
+- `getHint` scores the legal moves that change something (`isUsefulMove` drops a whole column moved into an empty one, and a run taken off a card it already fits on without gaining a same-thread join): completes a web +1000, flips a hidden card +120, same-thread build +60, non-empty destination +10; ties broken by from/to/idx. The UI dashes the run and its destination column for 3.5 s. With no useful move it says to deal, or, with the stock empty, that no useful moves are left.
+- **Run celebration.** A move that takes a same-thread run past 5 or 9 cards shows "{n} cards in one thread!" with a chime, a burst and a haptic pulse. It changes no score.
+- **Table readouts.** The left rail shows the score, the longest same-thread run out of 13 and, once the deal has been won before, the best score on it. Results show "New best score!" or that best; a won lesson or stage makes Next the primary button. History rows name the round and list score, webs and moves.
+- **Portrait phones.** Cards are taller (1.9 × width) and fan further down, with ranks of at least 15 px.
+- **Strands.** A column's top same-thread run of two or more cards carries a stripe in the thread's colour down its right edge; from three cards its last card shows the run's length.
+- **Reselection.** Outside lessons, tapping a movable run the lifted cards cannot rest on lifts that run instead; no invalid move is recorded. Identical toasts replace each other.
+- **Right rail.** On wide windows the right rail shows the status line, eight web pips (filled once cleared) and one bar per stock packet left.
+- **Hints** never send a run straight back where the previous move took it from.
+- **Auto-move.** Outside lessons, tapping or clicking the lifted card again (so a double tap or double click) moves the run to its best column: one ending in the same thread, else any other card, else an empty column (not for a whole column). With nowhere to go it sets the run down.
+- **Countdown.** Only clocked rounds count down 3-2-1; untimed rounds start at once.
 
 ### Determinism, serialization, replay
 `hashState` covers version, suits, tick, status, counters, elapsed, total and every card; `serialize/deserialize` round-trip with a `MIGRATIONS` table keyed by `v` (currently only `RULES_VERSION = 1`). `replay(envelope)` recreates the game from `init`, applies every command and undo marker, and returns per-checkpoint hashes. Property tests confirm identical (version, seed, commands) → identical hashes across 20 seeds.
@@ -116,13 +137,18 @@ won > lost > aborted; then more webs; then higher total; then fewer invalid acti
 |---|---|---|---|---|---|
 | Learn | 5 authored lessons (`LESSONS`), `webGoal = 1` | 1 | hints + undo | no | Steps gated by `lessonGate`; validators prove each lesson wins |
 | Journey | 40 stages (`JOURNEY`), seeds `journey-n` | 1→2→4 | per stage | mastery stages only | Stage n+1 unlocks when stage n is won (`progress.journey`) |
-| Daily | `dailyForDate(today UTC)` | 1 (50 %), 2 (35 %), 4 (15 %) | undo only | yes | 35 % of days carry a 15–25 min clock; theme rolled from the stream |
-| Practice | Single Thread / Twin Threads / Full Loom, seed `practice-<timestamp>` or custom text | 1 / 2 / 4 | hints + undo | no | Custom seed input always uses Single Thread |
+| Daily | `dailyForDate(UTC day)`, opened from the Daily hub | 1 (50 %), 2 (35 %), 4 (15 %) | undo, redo | today only | 35 % of days carry a 15–25 min clock; theme rolled from the stream; an earlier day from the calendar replays unranked |
+| Daily tasks | `dailyTaskDef(day, task)` on the day's seed: One Thread, Two Threads, Four Threads, Against the Clock (1 thread, 8–12 min), Move Diet (2 threads, 280–320 moves) | 1 / 2 / 4 / 1 / 2 | undo, redo | no | Each cleared task is ticked for its day |
+| Practice | Single Thread / Twin Threads / Three Threads / Full Loom, seed `practice-<timestamp>` or custom text, with the Deal options (shuffle strength, winning-deal rate, deal into empty column) saved in the progress document | 1 / 2 / 3 / 4 | hints + undo + redo | no | Custom seed input always uses Single Thread; it follows the same Deal options |
 | Challenge | Silk Sprint (10 min clock), Move Diet (≤200 moves), Twin Trial (2 threads, no undo), Grand Loom (4 threads, no hints/undo) | 1 / 1 / 2 / 4 | varies | yes | Fixed seeds `challenge-*` |
 
 **Journey curve** (`JOURNEY_SCRIPT`): five webs of eight stages, each web themed (Shadow Box, Midnight Silk, Jade Loom, Porcelain Case, Ember Thread) and ending in a ranked "Mastery" stage. Web 1 teaches the table on one thread, then removes hints and adds a generous clock; Web 2 adds clocks (20→15 min) and move budgets (260→240) and removes undo; Web 3 introduces the second thread and re-applies each constraint alone before combining; Web 4 removes tools (no hints, no undo) with tighter budgets; Web 5 is four threads with a long clock, then budget, then no net. Par: 160 / 220 / 320 moves for 1 / 2 / 4 threads; par time is 80 % of the clock or 15 min.
 
 **Unlocks and records.** `progress` (the game's save, §12) tracks journey wins with score and time, lessons done, mastery, achievements, lifetime webs, distinct days played, and per-content bests. The last 50 results are kept in the device's history; Scores shows the last 10.
+
+**Daily hub.** Daily opens a screen for the chosen day (today by default): the day's Daily card, its **three goals**, its **five tasks**, and a month **calendar**. The goals (`dailyGoals`) are a web count (3–6 webs), a move cap (about 125 % of par for the day's threads, ±10) and a win without undo; they are judged on the day's own Daily round (`dailyGoalsMet`), a web goal counts even when the round is lost, and a met goal stays met (`progress.goals[day]`). A won Daily or task round marks the day with a crown (`progress.crowns[day]`); the calendar shows 👑 on crowned days, the month's count of crowned days, and a month trophy: bronze at 7 days, silver at 14, gold when every day of the month is crowned. Picking any earlier day in the calendar (from 2026-01, never a future day) shows that day's card, goals and tasks; its rounds are unranked and are not posted.
+
+**Statistics.** `progress.stats` keeps, per thread count (1–4), rounds played and won, the best and total winning time, the total winning score and the current and best win streak (`recordStats`, every finished round except lessons; a given-up round is a loss). The Scores screen shows wins, win rate, streaks, best and average winning time and average winning score for each thread count. `mergeProgress` keeps the larger counts, the best time, the union of crowns and tasks and every goal met on either device.
 
 **Achievements** (`ACHIEVEMENTS`, granted in `UI.onRoundEnd`, idempotent): First Web, Full Toolkit (won a round after dealing, using an empty column and clearing a web), Five-Day Weave (webs cleared on five distinct days), Mastery Bound, Century of Silk (100 webs). New unlocks appear in the results dialog with a 🏅 and a chime 0.7 s after the sting; they are kept in the save (not platform achievements).
 
@@ -137,26 +163,27 @@ Actions (`starhermit.txt`; players rebind keys and pads in the runtime's Options
 | `deal` | D | X (West) | **Deal** in the tray, or a stock packet |
 | `hint` | H | Y (North) | **Hint** |
 | `undo` | U | LB | **Undo** |
+| `redo` | R | RB | **Redo** |
 | `pause` (set the lifted run down, else pause) | Escape | B (East), Start | ☰ in the top bar |
 
 | Input | Feedback |
 |---|---|
 | Lift | The run rises 4 px with a 3 px select-colour outline and a deeper shadow, legal destination columns get a legal-colour frame and tint, `select` clip, 8 ms haptic |
 | Drop | `move` clip and a small burst at the column; `flip` when a card turns; otherwise `invalid` and the toast "Not legal: …" |
-| Drag | Press a face-up card and move > 12 px: its run lifts; release over a column drops it there, over its own column sets it down (`deselect`), over no column keeps it lifted. A drag's release never counts as a tap |
+| Drag | Press a face-up card and move > 12 px: its run lifts (replacing a run lifted from another column) and follows the pointer; release over a column drops it there, over its own column sets it down (`deselect`), over no column keeps it lifted. A drag's release never counts as a tap |
 | Hint | Dashed accent outline on the hinted run for 3.5 s, `hint` clip, spoken announcement |
 | Keyboard cursor | A 3 px outline on the focused card; arrows walk the columns (skipping empty ones, except while a run is lifted, so a run can be dropped on an empty column by keys) and the cards within a column; each step is announced |
 
-Input locking: cards, stock and pads take presses only while `Session.inRound()` and no dialog or countdown is up; face-down cards are disabled widgets; **Deal** is disabled when the stock is empty (tooltip "The stock is empty"); **Undo/Hint** are disabled when the content's `assists` forbid them; lesson steps refuse any other action. Board presses act after the board is built from the frame's state. **Hold to drag (vs tap)**: when on, pointer and touch taps on cards do not lift runs (lift by dragging; Enter still lifts at the cursor). Arrow keys and Enter go to the card cursor unless a widget has focus (Tab reaches the tray and top bar).
+Input locking: cards, stock and pads take presses only while `Session.inRound()` and no dialog or countdown is up; face-down cards are disabled widgets; **Deal** is disabled when the stock is empty (tooltip "The stock is empty"); **Undo/Redo/Hint** are disabled when the content's `assists` forbid them; lesson steps refuse any other action. Board presses act after the board is built from the frame's state. **Hold to drag (vs tap)**: when on, pointer and touch taps on cards do not lift runs (lift by dragging; Enter still lifts at the cursor). Arrow keys and Enter go to the card cursor unless a widget has focus (Tab reaches the tray and top bar).
 
 ## 7. Screens and UI flow
 
 **Machine (`Session.MACHINE_STATES`)**: `boot → title → … → countdown → active ⇄ paused → resolving → results`; `tutorial` replaces `countdown/active` for lessons; `reconnecting` is entered by restoring a snapshot (as `paused/reconnect`).
 
-**Screens (`show` in native/main.ts)**: `title`, `modes`, `journey`, `lessons`, `challenges`, `practice`, `help`, `scores`, `play`. List screens scroll with **← Back** pinned at the bottom; Escape backs out (lists → modes → title). The title row ends with **Settings**, a dialog over the title (the settings section plus Close). Dialogs (each focuses its first control; a scrolling body with the buttons pinned below): Paused (the restored-round note, the settings section; Resume, Help, Restart round, Give up, Leave to title; Escape resumes) and Results (art, score table, stats line, leaderboard line, achievements; Retry, Next stage/lesson or Journey, Title — in one row on short windows). Help opened from the pause dialog returns to it. Overlays: 3-2-1 countdown (dimmed window), toasts (2.5–6 s, up to three stacked above the bottom 12 %), the caption strip 64 px above the bottom.
+**Screens (`show` in native/main.ts)**: `title`, `modes`, `daily`, `journey`, `lessons`, `challenges`, `practice`, `help`, `scores`, `play`. The **Practice** screen opens with a Deal options panel (three cycling buttons: Shuffle Easy / Medium / Hard; Winning deals Open / 25 % / 50 % / 75 % / Always; Deal into empty column On / Off) above the four difficulty cards. The **Daily** screen lists the day's card, goals, tasks and calendar (previous / next month buttons, a button per day). The **Scores** screen starts with the statistics by thread count. List screens scroll with **← Back** pinned at the bottom; Escape backs out (lists → modes → title). The title row ends with **Settings**, a dialog over the title (the settings section plus Close). Dialogs (each focuses its first control; a scrolling body with the buttons pinned below): Paused (the restored-round note, the settings section; Resume, Help, Restart round, Give up, Leave to title; Escape resumes) and Results (art, score table, stats line, leaderboard line, achievements; Retry, Next stage (once this stage has been won) or Next lesson or Journey, Title — in one row on short windows). Help opened from the pause dialog returns to it. Overlays: 3-2-1 countdown on clocked rounds (dimmed window), toasts (2.5–6 s, up to three stacked above the bottom 12 %), the caption strip 64 px above the bottom.
 
 **Layout.**
-- ≥ 1024 px wide: three-column grid — Objective rail (150–220 px: goal, hidden count, deals left, score formula, moves/invalid), playfield, Status rail; top bar (☰, title, clock) and bottom tray (Undo, Hint, Deal).
+- ≥ 1024 px wide: three-column grid — Objective rail (150–220 px: goal, hidden count, deals left, score formula, moves/invalid), playfield, Status rail; top bar (☰, title, clock) and bottom tray (Undo, Redo, Hint, Deal).
 - < 1024 px (portrait or landscape): rails hidden; portrait gives the playfield ≥ 55 dvh.
 - Landscape ≤ 500 px tall: top bar 40 px and tray 48 px; title/results art hidden so controls stay on screen.
 - Safe areas: the UI lays out inside the runtime's safe area; the margins outside it take the panel colour.
@@ -213,7 +240,7 @@ Sparks (40 / 90 / 240 / 400) and motes (16 / 32 / 64 / 96) grow with the level's
 | Event id | File | Sound | Usage |
 |---|---|---|---|
 | `select` | `card-select.opus` | Card tapped on felt, crisp papery snap | Run lifted; every menu button |
-| `deselect` | `card-deselect.opus` | Card laid back on a stack, soft slide | Escape / re-tap / drop on origin |
+| `deselect` | `card-deselect.opus` | Card laid back on a stack, soft slide | Escape / re-tap with nowhere to go / drop on origin |
 | `move` | `card-move.opus` | Card slides across wood, soft landing | Rules `move` event |
 | `invalid` | `invalid-move.opus` | Wooden knock + muted card slap | Rules/session `invalid` |
 | `flip` | `card-flip.opus` | Quick snappy paper flick | Rules `flip` event |
@@ -280,7 +307,7 @@ Layout: buttons are content-sized with 44 px minimums, button rows wrap, labels 
 - `tests/progress.test.mjs`: the progress document, the old cloud save read and merged, `mergeProgress`, option checks and the browser build's keys.
 - `tests/i18n.test.mjs`: every `T`/`N` key in `native/*.ts` and `js/`, the captions and the content texts exist in all locales with the same placeholders; no stale keys.
 - `tests/native.mjs`: the web index matches the files, `tsc` (strict, no `skipLibCheck`), `starhermit check .` with zero warnings, and every `tests/native/*.play` as a guest `--render-check`: `screens.play` (every menu screen, Practice with a typed custom seed, pause, leave, Resume saved round, Help from the pause dialog, Give up, Settings, Escape backing out), `learn-lessons.play` (all five lessons by keyboard to their results, chained by Next lesson, then the ticked Learn list), `journey-stage.play` (stage 1: twelve moves, Hint, a deal, Undo, pause, Give up, results), `challenge-move-diet.play` (Move Diet played to its 200-move budget and the results). The scripts are generated by `tools/gen-plays.mjs` from the rules and a model of the card cursor.
-- **Browser check** (`npm run test:browser`, `tools/browser-play.mjs`; Chrome on the machine's GPU through `~/games/tools/gpu-chrome.mjs`): the packaged loader on loopback at 1366×768, 390×844 (DPR 3) and 844×390 (DPR 3) — Play, Learn, lesson 1 to its results by the keyboard on the desktop, by a drag and two taps on the phones — with no console errors or warnings; `~/games/tools/engine-web-smoke.mjs` passes at desktop and phone.
+- **Browser check** (`npm run test:browser`, `tools/browser-play.mjs`; Chrome on the machine's GPU through `~/games/tools/gpu-chrome.mjs`): the packaged loader on loopback at 1366×768, 390×844 (DPR 3) and 844×390 (DPR 3) — Play, Learn, lesson 1 to its results by the keyboard on the desktop, by one touch drag and two taps on the phone viewports — with no console errors or warnings; `~/games/tools/engine-web-smoke.mjs` passes at desktop and phone.
 
 ## 15. Asset inventory
 
@@ -319,9 +346,11 @@ The string tables include complete regional variants for `fr-BE`, `de-BE`, `en-S
 
 <!-- regional-localization:end -->
 
-## Engine 1.55.0
+## Engine 1.59.0
 
-Browser play uses the StarHermit 1.55.0 web runtime on WebGPU, or WebGL 2 where WebGPU is missing. Automatic ray-traced shadows are enabled on supported Vulkan devices, with mapped-shadow fallbacks elsewhere. Packaging creates block-compressed runtime textures and compressed glTF copies, retaining original image fallbacks.
+StarHermit Options owns the Auto and Custom graphics modes and the performance telemetry preference. Auto adapts the graphics budget to the device. Custom applies the player’s choices for the engine’s graphics settings.
+
+Browser play uses the StarHermit 1.59.0 web runtime on WebGPU, or WebGL 2 where WebGPU is missing. Automatic ray-traced shadows are enabled on supported Vulkan devices, with mapped-shadow fallbacks elsewhere. Packaging creates block-compressed runtime textures and compressed glTF copies, retaining original image fallbacks.
 
 The help screen replays through retained native UI while its contents, options, layout and key bindings are unchanged.
 

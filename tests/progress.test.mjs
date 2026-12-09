@@ -11,7 +11,7 @@ import { mergeProgress } from '../js/session.js';
 
 test('a fresh document and partial documents read as full progress', () => {
   const f = freshProgress();
-  assert.deepEqual(Object.keys(f).sort(), ['achievements', 'bests', 'daysPlayed', 'journey', 'lessonsDone', 'mastery', 'v', 'websCleared']);
+  assert.deepEqual(Object.keys(f).sort(), ['achievements', 'bests', 'crowns', 'daysPlayed', 'goals', 'journey', 'lessonsDone', 'mastery', 'practice', 'stats', 'tasks', 'v', 'websCleared']);
   const p = asProgress({ v: 1, websCleared: 4 });
   assert.equal(p.websCleared, 4);
   assert.deepEqual(p.journey, {});

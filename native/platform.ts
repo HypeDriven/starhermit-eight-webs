@@ -38,6 +38,9 @@ export interface Progress {
   v: number; journey: Record<string, { score: number; at: number }>; lessonsDone: Record<string, boolean>;
   achievements: Record<string, number>; websCleared: number; daysPlayed: string[]; bests: Record<string, number>;
   mastery: Record<string, boolean>;
+  stats: Record<string, { played: number; won: number; bestMs: number; winMs: number; winScore: number; streak: number; bestStreak: number }>;
+  crowns: Record<string, boolean>; goals: Record<string, boolean[]>; tasks: Record<string, Record<string, boolean>>;
+  practice: Partial<{ shuffle: string; winRate: number; free: boolean }>;
 }
 export const freshProgress = fresh as () => Progress;
 export const asProgress = parse as (doc: unknown) => Progress | null;

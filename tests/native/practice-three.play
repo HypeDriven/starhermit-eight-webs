@@ -1,0 +1,27 @@
+# Start the third Practice difficulty by keyboard and confirm it opens a playable round.
+until 300 Eight Webs
+click =▶ Play
+until 90 Choose a mode
+click =Practice
+until 90 Practice — Three Threads
+frames 10
+key Tab 1
+frames 3
+key Tab 1
+frames 3
+key Enter 1
+until 90 =Undo
+expect =Practice — Three Threads
+frames 150
+key KeyD 1
+frames 5
+key KeyD 1
+frames 5
+key KeyD 1
+frames 5
+key KeyD 1
+frames 5
+key KeyD 1
+frames 5
+key KeyD 1
+until 60 the stock is empty

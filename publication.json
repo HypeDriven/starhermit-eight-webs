@@ -12,7 +12,7 @@
     "metadataSource": "starhermit.txt",
     "createdAt": "2026-09-01T07:01:01.129251+00:00",
     "coverArtSource": "manifest",
-    "coverArtUpdatedAt": "2026-12-09T05:26:04.088925+00:00",
+    "coverArtUpdatedAt": "2026-12-17T10:18:27.392321+00:00",
     "submittedByUserId": "2712e04e-461b-4d23-81ae-e40b429128a8",
     "submittedByUsername": "starhermit",
     "hosting": {
@@ -22,9 +22,9 @@
       "pinnedCommitSha": null,
       "deployedCommitSha": null,
       "deployError": null,
-      "deployedAt": "2026-12-09T05:26:04.07328+00:00",
+      "deployedAt": "2026-12-17T10:18:27.377387+00:00",
       "externalLaunchUrl": null,
-      "engineVersion": "1.59.0",
+      "engineVersion": "1.62.0",
       "deployWarning": null
     },
     "description": "Build descending same-suit card runs from King to Ace and clear all eight in this spider solitaire puzzle.",
@@ -36,10 +36,10 @@
     "links": [],
     "isDisabled": false
   },
-  "publishedAt": "2026-12-09T05:26:04.239Z",
-  "sourceCommit": "7ad991ab194e566f5685e07f35bc27ea89059e2b",
-  "bytesReceived": 5072377,
-  "archiveSha256": "2831a24b774dcefb2fe7a7d74ea8387dd2462fdd190dc7a5a208e0d86e9f03fc",
+  "publishedAt": "2026-12-17T10:18:27.531Z",
+  "sourceCommit": "4e9c19aa2349cec0fb05e106e87bb054b685bbe0",
+  "bytesReceived": 5072521,
+  "archiveSha256": "1ef14e3b92ae31df17f3bda9962490a70d889eac216d0e26bb20ceb260c49b65",
   "indexSha256": "171e710e722fdb9df57044d067e98d7e3793d4184f73087b0d7fb8bd3b877b95",
   "result": {
     "staged": false,
@@ -48,10 +48,10 @@
     "clientPublished": true,
     "serverImageLoaded": false,
     "imageDigest": null,
-    "bytesReceived": 5072377,
+    "bytesReceived": 5072521,
     "mode": "replace",
     "filesRemoved": 0,
-    "engineVersion": "1.59.0",
+    "engineVersion": "1.62.0",
     "deployWarning": null
   },
   "liveVerification": {
